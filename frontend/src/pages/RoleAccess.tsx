@@ -3,8 +3,10 @@ import { UserCheck, UserX, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { mockRoles } from '../data/mockData';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { useToast } from '../context/ToastContext';
 
 export default function RoleAccess() {
+  const toast = useToast();
   const [permissions] = useState<any[]>([]);
   const [wallet, setWallet] = useState('');
   const [role, setRole] = useState(mockRoles[0]);
@@ -12,11 +14,11 @@ export default function RoleAccess() {
 
   const handleGrant = (e: React.FormEvent) => {
     e.preventDefault(); 
-    alert("Role assignment is temporarily disabled pending smart contract upgrade.");
+    toast.info("Role assignment is temporarily disabled pending smart contract upgrade.", "Operation Restricted");
   };
 
   const executeRevoke = () => { 
-    alert("Role revocation is temporarily disabled pending smart contract upgrade.");
+    toast.warning("Role revocation is temporarily disabled pending smart contract upgrade.", "Operation Restricted");
     setShowRevokeConfirm(null); 
   };
 

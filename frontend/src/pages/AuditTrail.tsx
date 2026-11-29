@@ -13,7 +13,7 @@ export default function AuditTrail() {
     assetService.getAuditLogs().then(data => {
       const mapped = data.map((l: any) => ({ 
         ...l, 
-        actor: '0xabc...def1', // Backend doesn't return actor wallet currently, using standard placeholder
+        actor: l.actor || l.username || l.walletAddress || (l.userId ? `User #${l.userId.substring(0, 8)}` : 'System Event'),
         status: l.action.toLowerCase().includes('denied') || l.action.toLowerCase().includes('failed') ? 'FAILED' : 'SUCCESS' 
       }));
       setLogs(mapped); setLoading(false);
@@ -32,7 +32,9 @@ export default function AuditTrail() {
   };
 
   const filtered = logs.filter(l => {
-    const matchesSearch = l.action.toLowerCase().includes(searchQuery.toLowerCase()) || l.actor?.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = l.action.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      (l.actor && l.actor.toLowerCase().includes(searchQuery.toLowerCase())) ||
+      (l.assetId && l.assetId.toLowerCase().includes(searchQuery.toLowerCase()));
     const matchesFilter = filterType === 'ALL' || l.status === filterType;
     return matchesSearch && matchesFilter;
   });

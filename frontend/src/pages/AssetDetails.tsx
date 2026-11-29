@@ -1,17 +1,53 @@
 import { useParams, Link } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { assetService } from '../services/api';
-import { Download, Shield, Key, Eye, Ban, CheckCircle2, FileText, ArrowLeft, Clock, Search } from 'lucide-react';
+import { Download, Shield, Key, Eye, Ban, CheckCircle2, FileText, ArrowLeft, Clock, Search, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 
 export default function AssetDetails() {
   const { id } = useParams();
   const { role } = useAuth();
+  const toast = useToast();
   const [asset, setAsset] = useState<any>(null);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState<boolean>(true);
+  const [auditError, setAuditError] = useState<string>('');
 
-  useEffect(() => { assetService.getAssets().then(data => { setAsset(data.find((a: any) => a.id === id)); }); }, [id]);
+  useEffect(() => {
+    assetService.getAssets().then(data => {
+      setAsset(data.find((a: any) => a.id === id));
+    });
+  }, [id]);
+
+  const loadAuditTrail = useCallback(() => {
+    if (!id) return;
+    assetService.getAuditLogs()
+      .then(allLogs => {
+        const matching = (allLogs || []).filter((l: any) => l.assetId === id);
+        matching.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        setAuditLogs(matching);
+        setAuditError('');
+      })
+      .catch(() => {
+        setAuditError('Failed to load audit history.');
+      })
+      .finally(() => {
+        setAuditLoading(false);
+      });
+  }, [id]);
+
+  const handleRetryAudit = () => {
+    setAuditError('');
+    setAuditLoading(true);
+    loadAuditTrail();
+  };
+
+  useEffect(() => {
+    loadAuditTrail();
+  }, [loadAuditTrail]);
 
   if (!asset) return (
     <div className="flex flex-col items-center justify-center h-64 text-text-muted">
@@ -33,9 +69,9 @@ export default function AssetDetails() {
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error(e);
-      alert('Failed to download asset');
+      toast.success(`Download started for ${asset.name}`, 'Asset Decrypted');
+    } catch {
+      toast.error('Failed to download or decrypt asset. Ensure you have valid access permissions.', 'Download Failed');
     }
   };
 
@@ -43,13 +79,20 @@ export default function AssetDetails() {
     try {
       const result = await assetService.verifyAsset(asset.fileHash);
       if (result.verified) {
-        alert('Asset verified successfully on blockchain!');
+        toast.success('Asset cryptographic fingerprint matches blockchain registry.', 'Integrity Verified');
       } else {
-        alert('Asset verification failed. Data may be tampered.');
+        toast.error('Asset integrity check failed. The file or metadata may have been tampered with.', 'Verification Failed');
       }
-    } catch (e) {
-      alert('Error during verification');
+    } catch {
+      toast.error('An error occurred during blockchain verification.', 'Verification Error');
     }
+  };
+
+  const formatActionName = (action: string) => {
+    return action
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, l => l.toUpperCase());
   };
 
   return (
@@ -103,31 +146,92 @@ export default function AssetDetails() {
           <div className="space-y-6">
             <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider border-b border-border-light pb-3">Actions</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Button variant="secondary" className="justify-start"><Eye className="w-4 h-4 mr-2 text-text-muted" /> View Metadata</Button>
-              <Button variant="secondary" className="justify-start" onClick={handleVerify}><Search className="w-4 h-4 mr-2 text-primary" /> Verify Integrity</Button>
+              <Button
+                variant="secondary"
+                className="justify-start"
+                onClick={() => toast.info('Cryptographic metadata, hash, and identifiers are shown in the adjacent metadata panel.', 'Asset Metadata')}
+              >
+                <Eye className="w-4 h-4 mr-2 text-text-muted" /> View Metadata
+              </Button>
+              <Button variant="secondary" className="justify-start" onClick={handleVerify}>
+                <Search className="w-4 h-4 mr-2 text-primary" /> Verify Integrity
+              </Button>
               {(isOwner || role === 'ADMIN') && (
                 <>
-                  <Button variant="secondary" className="justify-start"><Shield className="w-4 h-4 mr-2 text-blue-500" /> Grant Access</Button>
-                  <Button variant="secondary" className="justify-start border-red-200 hover:bg-red-50"><Ban className="w-4 h-4 mr-2 text-red-500" /> Revoke Access</Button>
+                  <Button
+                    variant="secondary"
+                    className="justify-start"
+                    onClick={() => toast.info('Role-based permission delegation is currently handled via institutional policy.', 'Access Control')}
+                  >
+                    <Shield className="w-4 h-4 mr-2 text-blue-500" /> Grant Access
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    className="justify-start border-red-200 hover:bg-red-50"
+                    onClick={() => toast.warning('Permission revocation is currently handled via institutional policy.', 'Access Control')}
+                  >
+                    <Ban className="w-4 h-4 mr-2 text-red-500" /> Revoke Access
+                  </Button>
                 </>
               )}
             </div>
 
-            <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider border-b border-border-light pb-3 pt-4">Recent Activity</h3>
-            <div className="relative border-l-2 border-border-light ml-3 space-y-5">
-              {[
-                { action: 'Asset Uploaded and Encrypted', time: '2 hours ago', status: 'success' },
-                { action: 'NFT Minted on Blockchain', time: '2 hours ago', status: 'success' },
-                { action: `Verified by ${asset.ownerWallet.substring(0,6)}...`, time: '1 hour ago', status: 'info' }
-              ].map((log, i) => (
-                <div key={i} className="relative pl-5">
-                  <div className={`absolute -left-[7px] top-1.5 w-3 h-3 rounded-full border-2 border-white ${log.status === 'success' ? 'bg-emerald-500' : 'bg-blue-500'}`}></div>
-                  <p className="text-sm font-medium text-text-primary">{log.action}</p>
-                  <p className="text-xs text-text-muted mt-0.5 flex items-center"><Clock className="w-3 h-3 mr-1" /> {log.time}</p>
-                </div>
-              ))}
+            <div className="flex items-center justify-between border-b border-border-light pb-3 pt-4">
+              <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider">Asset Audit History</h3>
+              {auditError && (
+                <button
+                  onClick={handleRetryAudit}
+                  className="inline-flex items-center text-xs font-semibold text-primary hover:underline"
+                >
+                  <RotateCcw className="w-3 h-3 mr-1" /> Retry
+                </button>
+              )}
             </div>
-            <div className="text-center pt-2"><Link to="/audit" className="text-xs text-primary hover:underline uppercase tracking-wider font-bold">View Full Audit Trail →</Link></div>
+
+            {auditLoading ? (
+              <div className="flex items-center space-x-2 py-4 text-xs text-text-muted">
+                <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin"></div>
+                <span>Loading asset audit history...</span>
+              </div>
+            ) : auditError ? (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-600 flex items-center justify-between">
+                <span>{auditError}</span>
+                <button onClick={handleRetryAudit} className="font-semibold underline ml-2">Retry</button>
+              </div>
+            ) : auditLogs.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#F7F8FA] border border-border-light text-center">
+                <Clock className="w-6 h-6 text-text-muted mx-auto mb-1.5 opacity-40" />
+                <p className="text-xs text-text-secondary">No audit events recorded for this asset yet.</p>
+                <p className="text-[11px] text-text-muted mt-0.5">Subsequent operations will appear here.</p>
+              </div>
+            ) : (
+              <div className="relative border-l-2 border-border-light ml-3 space-y-5">
+                {auditLogs.map((log) => {
+                  const isNegative = log.action.toLowerCase().includes('tamper') ||
+                                     log.action.toLowerCase().includes('fail') ||
+                                     log.action.toLowerCase().includes('denied');
+                  return (
+                    <div key={log.id} className="relative pl-5">
+                      <div
+                        className={`absolute -left-[7px] top-1.5 w-3 h-3 rounded-full border-2 border-white ${
+                          isNegative ? 'bg-red-500' : 'bg-emerald-500'
+                        }`}
+                      ></div>
+                      <p className="text-sm font-semibold text-text-primary">{formatActionName(log.action)}</p>
+                      <p className="text-xs text-text-muted mt-0.5 flex items-center">
+                        <Clock className="w-3 h-3 mr-1 text-text-muted" />
+                        {new Date(log.timestamp).toLocaleString()}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="text-center pt-2">
+              <Link to="/audit" className="text-xs text-primary hover:underline uppercase tracking-wider font-bold">
+                View Full Audit Trail →
+              </Link>
+            </div>
           </div>
         </div>
       </div>

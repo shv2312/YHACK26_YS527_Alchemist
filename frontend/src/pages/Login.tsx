@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { institutions, type Institution, type Role } from '../config/institutions';
 import { Shield, Fingerprint, Wallet, ChevronRight, ArrowLeft, Landmark, GraduationCap, Building2, Scale, CheckCircle2, LockKeyhole, Eye, EyeOff } from 'lucide-react';
 import { authService } from '../services/api';
@@ -18,10 +19,13 @@ const roleDescriptions: Record<string, string> = {
 export default function Login() {
   const navigate = useNavigate();
   const { login, isAuthenticated } = useAuth();
+  const toast = useToast();
 
   const [step, setStep] = useState(1);
   const [selectedInst, setSelectedInst] = useState<Institution | null>(null);
   const [selectedRole, setSelectedRole] = useState<Role | null>(null);
+  const [verifiedUser, setVerifiedUser] = useState<{ id: string; username: string; role: Role; walletAddress: string } | null>(null);
+  const [roleMismatchNotice, setRoleMismatchNotice] = useState<string>('');
   const [credId, setCredId] = useState('');
   const [password, setPassword] = useState('');
   const [wallet, setWallet] = useState('');
@@ -35,7 +39,16 @@ export default function Login() {
     if (step === 3) setPassword(''); 
     setStep(s => Math.max(1, s - 1)); 
   };
-  const handleChangeInstitution = () => { setError(''); setPassword(''); setCredId(''); setSelectedRole(null); setSelectedInst(null); setStep(1); };
+  const handleChangeInstitution = () => {
+    setError('');
+    setPassword('');
+    setCredId('');
+    setSelectedRole(null);
+    setVerifiedUser(null);
+    setRoleMismatchNotice('');
+    setSelectedInst(null);
+    setStep(1);
+  };
   const handleInstSelect = (inst: Institution) => { setError(''); setSelectedInst(inst); setSelectedRole(null); setStep(2); };
   const handleRoleSelect = (role: Role) => { setError(''); setSelectedRole(role); setStep(3); };
 
@@ -61,8 +74,30 @@ export default function Login() {
         return;
       }
       
-      await authService.login(credId, password);
-      login(selectedInst?.name || 'Unknown', selectedRole || 'VERIFIER', wallet || '0xDemo');
+      const res = await authService.login(credId, password);
+      if (!res || !res.user) {
+        throw new Error('Authentication response did not contain user data.');
+      }
+
+      const authoritativeRole = (res.user.role as Role) || 'VERIFIER';
+      const authoritativeWallet = res.user.walletAddress || wallet || res.user.username || '0xDemo';
+
+      setVerifiedUser({
+        id: res.user.id,
+        username: res.user.username,
+        role: authoritativeRole,
+        walletAddress: authoritativeWallet,
+      });
+
+      if (selectedRole && selectedRole !== authoritativeRole) {
+        const mismatchMsg = `Requested role '${selectedRole}' reconciled with authoritative account role '${authoritativeRole}'.`;
+        setRoleMismatchNotice(mismatchMsg);
+        toast.info(mismatchMsg, 'Role Reconciled');
+      } else {
+        setRoleMismatchNotice('');
+      }
+
+      login(selectedInst?.name || 'Unknown', authoritativeRole, authoritativeWallet, false);
       setPassword('');
       setStep(4);
     } catch (err: any) {
@@ -98,8 +133,10 @@ export default function Login() {
           setError('Demo biometric verification failed.'); 
           return; 
         }
-        // Update context with the selected wallet before navigating
-        login(selectedInst?.name || 'Unknown', selectedRole || 'VERIFIER', wallet || '0xDemo');
+        // Authoritative role from backend is preserved
+        const finalRole = verifiedUser?.role || selectedRole || 'VERIFIER';
+        const finalWallet = wallet || verifiedUser?.walletAddress || '0xDemo';
+        login(selectedInst?.name || 'Unknown', finalRole, finalWallet, false);
         navigate('/dashboard');
       } finally {
         setLoading(false);
@@ -171,6 +208,13 @@ export default function Login() {
               <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start">
                 <Shield className="w-4 h-4 mr-2 mt-0.5 shrink-0 text-red-500" />
                 <span>{error}</span>
+              </div>
+            )}
+
+            {roleMismatchNotice && step >= 4 && (
+              <div className="mb-5 p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs flex items-start">
+                <Shield className="w-4 h-4 mr-2 mt-0.5 shrink-0 text-blue-600" />
+                <span>{roleMismatchNotice}</span>
               </div>
             )}
 

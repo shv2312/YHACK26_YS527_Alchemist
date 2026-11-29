@@ -51,11 +51,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const token = localStorage.getItem('truevault_token');
         if (token) {
           const data = await authService.getCurrentUser();
-          if (isMounted) {
+          if (isMounted && data?.user) {
+            const authoritativeRole = (data.user.role as Role) || 'VERIFIER';
+            const authoritativeWallet = data.user.walletAddress || data.user.username || '0xVerified';
             setAuthState({
               institutionName: 'TrueVault Integrated',
-              role: (data.user.role as Role) || 'ADMIN',
-              walletAddress: data.user.username,
+              role: authoritativeRole,
+              walletAddress: authoritativeWallet,
               isAuthenticated: true,
               isDemoMode: false,
               isLoading: false,
