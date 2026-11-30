@@ -11,6 +11,7 @@ import { logEvent } from './audit';
 import { blockchainAdapter } from './blockchainAdapter';
 import { encryptFile, decryptFile, generateHash } from './crypto';
 import { loginRateLimiter, uploadRateLimiter } from './rateLimiter';
+import { ensureStorageDir, storeEncryptedFile, resolveAssetFilePath } from './storage';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -35,24 +36,83 @@ const handleSingleUpload = (req: any, res: any, next: any) => {
     next();
   });
 };
-const PRIVATE_DIR = path.join(__dirname, '..', 'private');
+ensureStorageDir();
 
-if (!fs.existsSync(PRIVATE_DIR)) {
-  fs.mkdirSync(PRIVATE_DIR, { recursive: true });
+export interface HealthCheckResult {
+  statusCode: number;
+  body: {
+    status: string;
+    timestamp: string;
+    database: string;
+    blockchain: string;
+  };
 }
 
-// Health Check
-router.get('/health', async (req, res) => {
+/**
+ * Executes a bounded health check evaluating PostgreSQL connectivity and blockchain adapter status.
+ * Protects readiness probes from hanging indefinitely on stalled database connections.
+ * Accepts optional query/adapter overrides for testing in isolated environments.
+ */
+export async function performHealthCheck(
+  dbProbeFn: () => Promise<any> = () => prisma.$queryRaw`SELECT 1`,
+  bcAdapter: { getHealth: () => Promise<string> } = blockchainAdapter,
+  timeoutMs: number = 3000
+): Promise<HealthCheckResult> {
+  const timestamp = new Date().toISOString();
+  let dbStatus = 'ok';
+  let blockchainStatus = 'ok';
+  let isHealthy = true;
+
+  // 1. Read-only PostgreSQL connectivity check bounded by timeout
+  let timer: NodeJS.Timeout | null = null;
   try {
-    const blockchainHealth = await blockchainAdapter.getHealth();
-    res.json({ 
-      status: 'ok', 
-      timestamp: new Date().toISOString(),
-      blockchain: blockchainHealth
+    const probePromise = dbProbeFn();
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Database health probe timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
     });
-  } catch (error) {
-    res.json({ status: 'error', message: 'Blockchain UNAVAILABLE' });
+
+    await Promise.race([probePromise, timeoutPromise]);
+  } catch (dbErr: any) {
+    dbStatus = 'error';
+    isHealthy = false;
+    console.error('[Health Check] Database connectivity check failed:', dbErr.message);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
   }
+
+  // 2. Blockchain subsystem readiness check
+  try {
+    const bcHealth = await bcAdapter.getHealth();
+    blockchainStatus = bcHealth;
+    if (bcHealth === 'RPC Unavailable' || bcHealth === 'RPC Reachable, Contract Missing') {
+      isHealthy = false;
+    }
+  } catch (bcErr: any) {
+    blockchainStatus = 'error';
+    isHealthy = false;
+    console.error('[Health Check] Blockchain health check failed:', bcErr.message);
+  }
+
+  const statusCode = isHealthy ? 200 : 503;
+  return {
+    statusCode,
+    body: {
+      status: isHealthy ? 'ok' : 'degraded',
+      timestamp,
+      database: dbStatus,
+      blockchain: blockchainStatus
+    }
+  };
+}
+
+// Health Check (Read-Only PostgreSQL Connectivity & Blockchain Readiness)
+router.get('/health', async (req, res) => {
+  const result = await performHealthCheck();
+  return res.status(result.statusCode).json(result.body);
 });
 
 // Login
@@ -197,9 +257,7 @@ router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN'])
     const { encrypted, iv, authTag } = encryptFile(file.buffer);
     await logEvent('ENCRYPTION_COMPLETED', { userId: req.user?.id, fileHash });
 
-    const filename = `${crypto.randomUUID()}.enc`;
-    const filepath = path.join(PRIVATE_DIR, filename);
-    fs.writeFileSync(filepath, encrypted);
+    const { filepath: storedPath } = storeEncryptedFile(encrypted);
 
     let asset = await prisma.asset.create({
       data: {
@@ -207,7 +265,7 @@ router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN'])
         type: type || 'document',
         ownerId: req.user!.id,
         status: 'PENDING',
-        filepath,
+        filepath: storedPath,
         iv,
         authTag,
         fileHash
@@ -277,12 +335,14 @@ router.get('/assets/:id/download', authenticateToken, async (req: AuthRequest, r
     if (!asset.filepath || !asset.iv || !asset.authTag) {
       return res.status(500).json({ error: 'File corrupted or missing metadata' });
     }
-    if (!fs.existsSync(asset.filepath)) {
+
+    const resolvedFilePath = resolveAssetFilePath(asset.filepath);
+    if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
       return res.status(404).json({ error: 'File not found on disk' });
     }
 
     try {
-      const encryptedData = fs.readFileSync(asset.filepath);
+      const encryptedData = fs.readFileSync(resolvedFilePath);
       const decryptedData = decryptFile(encryptedData, asset.iv, asset.authTag);
       await logEvent('AUTHORIZED_ACCESS', { userId: req.user?.id, assetId });
       res.setHeader('Content-Disposition', `attachment; filename="${asset.name}"`);

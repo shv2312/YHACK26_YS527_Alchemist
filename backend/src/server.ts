@@ -2,9 +2,61 @@ import 'dotenv/config';
 import express from 'express';
 import cors, { CorsOptions } from 'cors';
 import router from './routes';
+import { validateStartupConfig } from './configValidator';
+
+// Execute early startup configuration validation
+if (process.env.NODE_ENV !== 'test') {
+  validateStartupConfig();
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Configure reverse proxy trust setting safely
+export function configureTrustProxy(app: express.Application, trustProxyEnv?: string): void {
+  if (trustProxyEnv === undefined || trustProxyEnv === null || trustProxyEnv.trim() === '') {
+    app.set('trust proxy', false);
+    return;
+  }
+
+  const trimmed = trustProxyEnv.trim();
+  const lower = trimmed.toLowerCase();
+
+  // Explicit false or 0 disables proxy trust
+  if (lower === 'false' || lower === '0') {
+    app.set('trust proxy', false);
+    return;
+  }
+
+  // Explicit true or 1 enables defensive 1-hop reverse proxy trust
+  if (lower === 'true' || lower === '1') {
+    app.set('trust proxy', 1);
+    return;
+  }
+
+  // Bounded numeric hop count (e.g. 2, 3 hops behind multiple load balancers/CDNs)
+  const num = Number(trimmed);
+  if (!isNaN(num) && Number.isInteger(num)) {
+    if (num > 0 && num <= 10) {
+      app.set('trust proxy', num);
+      return;
+    } else {
+      console.warn(`[SECURITY WARNING] Invalid TRUST_PROXY hop count '${num}'. Must be an integer between 1 and 10. Defaulting to false.`);
+      app.set('trust proxy', false);
+      return;
+    }
+  }
+
+  // Custom IP address, CIDR subnet, or comma-separated list
+  try {
+    app.set('trust proxy', trimmed);
+  } catch (err: any) {
+    console.warn(`[SECURITY WARNING] Invalid TRUST_PROXY configuration '${trimmed}'. Defaulting to false.`);
+    app.set('trust proxy', false);
+  }
+}
+
+configureTrustProxy(app, process.env.TRUST_PROXY);
 
 // Disable Express fingerprinting header
 app.disable('x-powered-by');
@@ -90,4 +142,5 @@ if (process.env.NODE_ENV !== 'test') {
   });
 }
 
+export { validateStartupConfig };
 export default app;
