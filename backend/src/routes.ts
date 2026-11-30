@@ -10,6 +10,7 @@ import { authenticateToken, AuthRequest, requireRole, getJwtSecret } from './aut
 import { logEvent } from './audit';
 import { blockchainAdapter } from './blockchainAdapter';
 import { encryptFile, decryptFile, generateHash } from './crypto';
+import { loginRateLimiter, uploadRateLimiter } from './rateLimiter';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -55,7 +56,7 @@ router.get('/health', async (req, res) => {
 });
 
 // Login
-router.post('/auth/login', async (req, res) => {
+router.post('/auth/login', loginRateLimiter, async (req, res) => {
   try {
     const { username, password, simulatedBiometric } = req.body;
     
@@ -169,7 +170,7 @@ router.get('/assets/:id', authenticateToken, async (req: AuthRequest, res) => {
 });
 
 // Upload Asset
-router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN']), handleSingleUpload, async (req: AuthRequest, res) => {
+router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN']), uploadRateLimiter, handleSingleUpload, async (req: AuthRequest, res) => {
   try {
     const { name, type } = req.body;
     const file = req.file;
