@@ -4,10 +4,15 @@ const prisma = new PrismaClient();
 
 export async function logEvent(action: string, details: any = {}) {
   try {
-    // We stringify details to store them simply in the DB
+    const assetId = (details && typeof details.assetId === 'string' && details.assetId.trim().length > 0)
+      ? details.assetId.trim()
+      : null;
+
+    // We store assetId at the top level for relational lookups, and details as JSON
     await prisma.auditEvent.create({
       data: {
         action,
+        assetId,
         details: JSON.stringify(details),
       }
     });

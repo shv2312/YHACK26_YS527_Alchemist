@@ -7,10 +7,13 @@ export interface IBlockchainAdapter {
   mintOwnership(assetId: string, ownerWallet: string, assetHashHex: string): Promise<{ txHash: string; status: string; tokenId: string }>;
   getOwner(assetId: string): Promise<string | null>;
   grantPermission(assetId: string, granteeWallet: string): Promise<{ txHash: string; status: string }>;
+  checkAccess(assetId: string, userWallet: string): Promise<boolean>;
   verifyIntegrity(assetId: string, fileHash: string): Promise<boolean>;
 }
 
 export class MockBlockchainAdapter implements IBlockchainAdapter {
+  private grantedPermissions: Map<string, Set<string>> = new Map();
+
   async getHealth(): Promise<string> {
     return 'MOCK';
   }
@@ -43,10 +46,24 @@ export class MockBlockchainAdapter implements IBlockchainAdapter {
 
   async grantPermission(assetId: string, granteeWallet: string): Promise<{ txHash: string; status: string }> {
     console.log(`[Mock Blockchain] Granting permission for asset ${assetId} to ${granteeWallet}`);
+    const normalizedWallet = granteeWallet.toLowerCase().trim();
+    if (!this.grantedPermissions.has(assetId)) {
+      this.grantedPermissions.set(assetId, new Set());
+    }
+    this.grantedPermissions.get(assetId)!.add(normalizedWallet);
     return {
       txHash: `mock_tx_grant_${Date.now()}`,
       status: 'DEMO'
     };
+  }
+
+  async checkAccess(assetId: string, userWallet: string): Promise<boolean> {
+    const normalizedWallet = userWallet.toLowerCase().trim();
+    const assetPerms = this.grantedPermissions.get(assetId);
+    if (!assetPerms) {
+      return false; // Fail closed if no permissions granted for this asset
+    }
+    return assetPerms.has(normalizedWallet);
   }
 
   async verifyIntegrity(assetId: string, fileHash: string): Promise<boolean> {

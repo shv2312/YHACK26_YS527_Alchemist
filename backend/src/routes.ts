@@ -6,19 +6,34 @@ import multer from 'multer';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { authenticateToken, AuthRequest, requireRole } from './auth';
+import { authenticateToken, AuthRequest, requireRole, getJwtSecret } from './auth';
 import { logEvent } from './audit';
 import { blockchainAdapter } from './blockchainAdapter';
 import { encryptFile, decryptFile, generateHash } from './crypto';
 
 const router = Router();
 const prisma = new PrismaClient();
-const JWT_SECRET = process.env.JWT_SECRET || 'fallback-secret';
+
+export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50MB aligned with frontend
 
 const upload = multer({ 
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 } // 10MB limit
+  limits: { fileSize: MAX_FILE_SIZE_BYTES }
 });
+
+const handleSingleUpload = (req: any, res: any, next: any) => {
+  upload.single('file')(req, res, (err: any) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'File size exceeds the 50MB limit' });
+      }
+      return res.status(400).json({ error: `Upload error: ${err.message}` });
+    } else if (err) {
+      return res.status(400).json({ error: err.message || 'File upload failed' });
+    }
+    next();
+  });
+};
 const PRIVATE_DIR = path.join(__dirname, '..', 'private');
 
 if (!fs.existsSync(PRIVATE_DIR)) {
@@ -61,7 +76,7 @@ router.post('/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const token = jwt.sign({ id: user.id, username: user.username, role: user.role, walletAddress: user.walletAddress }, JWT_SECRET, { expiresIn: '1d' });
+    const token = jwt.sign({ id: user.id, username: user.username, role: user.role, walletAddress: user.walletAddress }, getJwtSecret(), { expiresIn: '1d' });
     
     const details: any = { userId: user.id, username: user.username };
     if (simulatedBiometric) {
@@ -154,7 +169,7 @@ router.get('/assets/:id', authenticateToken, async (req: AuthRequest, res) => {
 });
 
 // Upload Asset
-router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN']), upload.single('file'), async (req: AuthRequest, res) => {
+router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN']), handleSingleUpload, async (req: AuthRequest, res) => {
   try {
     const { name, type } = req.body;
     const file = req.file;
@@ -249,7 +264,7 @@ router.get('/assets/:id/download', authenticateToken, async (req: AuthRequest, r
     } else {
       const userDb = await prisma.user.findUnique({ where: { id: req.user!.id } });
       if (userDb?.walletAddress) {
-        authorized = await blockchainAdapter.isVerified(userDb.walletAddress); // Or checkAccess
+        authorized = await blockchainAdapter.checkAccess(asset.id, userDb.walletAddress);
       }
     }
 
@@ -305,12 +320,23 @@ router.get('/audit', authenticateToken, async (req: AuthRequest, res) => {
     // For non-admins, we might filter, but the prompt says "Return audit records only to authorized users".
     // We can assume everyone logged in is authorized, or restrict to ADMIN/OFFICIAL. 
     // Mock data in frontend seems to show a global list. Let's return all for now.
-    res.json(logs.map(l => ({
-      id: l.id,
-      action: l.action,
-      timestamp: l.timestamp,
-      assetId: l.assetId
-    })));
+    res.json(logs.map(l => {
+      let assetId = l.assetId;
+      if (!assetId && l.details) {
+        try {
+          const parsed = JSON.parse(l.details);
+          if (parsed && typeof parsed.assetId === 'string' && parsed.assetId.trim().length > 0) {
+            assetId = parsed.assetId.trim();
+          }
+        } catch {}
+      }
+      return {
+        id: l.id,
+        action: l.action,
+        timestamp: l.timestamp,
+        assetId: assetId || null
+      };
+    }));
   } catch (e) {
     res.status(500).json({ error: 'Internal error' });
   }

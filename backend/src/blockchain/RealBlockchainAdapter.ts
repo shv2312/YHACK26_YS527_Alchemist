@@ -96,6 +96,16 @@ export class RealBlockchainAdapter implements IBlockchainAdapter {
     }
   }
 
+  async checkAccess(assetId: string, userWallet: string): Promise<boolean> {
+    try {
+      const tokenIdStr = BigInt(ethers.keccak256(ethers.toUtf8Bytes(assetId))).toString();
+      return await this.contract.checkAccess(tokenIdStr, userWallet);
+    } catch (e: any) {
+      console.error('[Blockchain] checkAccess failed:', e.message);
+      return false; // Fail closed if contract call fails or errors
+    }
+  }
+
   async verifyIntegrity(assetId: string, fileHash: string): Promise<boolean> {
     try {
       const tokenIdStr = BigInt(ethers.keccak256(ethers.toUtf8Bytes(assetId))).toString();
