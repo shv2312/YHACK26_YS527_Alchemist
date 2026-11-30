@@ -1,30 +1,161 @@
-import { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, Shield, CheckCircle, AlertTriangle, ArrowLeft } from 'lucide-react';
+import { Search, Shield, CheckCircle, AlertTriangle, ArrowLeft, UploadCloud, X, Copy, Check, FileCheck } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { assetService } from '../services/api';
+
+const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB limit
+
+function formatFileSize(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+}
+
+async function calculateFileSHA256(file: File): Promise<string> {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('Web Crypto API is not available in your browser environment.');
+  }
+  const arrayBuffer = await file.arrayBuffer();
+  const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 export default function PublicVerify() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState('');
+  const [validationError, setValidationError] = useState('');
+
+  // File hashing state
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isHashing, setIsHashing] = useState(false);
+  const [hashingError, setHashingError] = useState('');
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const hashingIdRef = useRef<number>(0);
+
+  const processFile = async (file: File) => {
+    setError('');
+    setValidationError('');
+    setResult(null);
+    setHashingError('');
+
+    if (file.size > MAX_FILE_SIZE) {
+      setSelectedFile(null);
+      setQuery('');
+      setHashingError(`File size (${formatFileSize(file.size)}) exceeds the maximum allowed limit of 50MB.`);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    setSelectedFile(file);
+    setIsHashing(true);
+    const currentId = ++hashingIdRef.current;
+
+    try {
+      const computedHash = await calculateFileSHA256(file);
+      if (hashingIdRef.current === currentId) {
+        setQuery(computedHash);
+        setIsHashing(false);
+      }
+    } catch (err: any) {
+      if (hashingIdRef.current === currentId) {
+        setHashingError(err?.message || 'Failed to read document or compute SHA-256 fingerprint.');
+        setIsHashing(false);
+      }
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      processFile(e.target.files[0]);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      processFile(e.dataTransfer.files[0]);
+    }
+  };
+
+  const handleClearFile = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedFile(null);
+    setQuery('');
+    setHashingError('');
+    setValidationError('');
+    setResult(null);
+    setError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleCopyHash = () => {
+    if (!query) return;
+    navigator.clipboard.writeText(query);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
 
   const handleVerify = async (e: React.FormEvent) => {
-    e.preventDefault(); if (!query) return;
-    setLoading(true); setError(''); setResult(null);
+    e.preventDefault();
+    if (loading || isHashing) return;
+
+    setError('');
+    setValidationError('');
+    setResult(null);
+
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) {
+      setValidationError('Please select a document or enter an asset SHA-256 hash.');
+      return;
+    }
+
+    const sha256Regex = /^[a-fA-F0-9]{64}$/;
+    if (!sha256Regex.test(normalized)) {
+      setValidationError('Invalid SHA-256 format. Expected exactly 64 hexadecimal characters.');
+      return;
+    }
+
+    setLoading(true);
     try {
-      const verifyRes = await assetService.verifyAsset(query);
+      const verifyRes = await assetService.verifyAsset(normalized);
       setResult({
         verified: verifyRes.verified,
         blockchainStatus: verifyRes.status,
-        fileHash: query
+        fileHash: normalized,
+        fileName: selectedFile?.name || null
       });
+    } catch (err: any) {
+      if (err.response?.status === 404) {
+        setError('No registered asset found matching this SHA-256 fingerprint on the TrueVault ledger.');
+      } else {
+        setError('Verification service unavailable. Please check your connection and try again.');
+      }
+    } finally {
       setLoading(false);
-    } catch { 
-      setError('No asset found matching this hash or verification service unavailable.'); 
-      setLoading(false); 
     }
   };
 
@@ -33,7 +164,9 @@ export default function PublicVerify() {
       {/* Top bar */}
       <div className="px-6 py-4 flex items-center justify-between bg-white border-b border-border-light">
         <Link to="/" className="flex items-center space-x-2.5">
-          <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center"><Shield className="w-4 h-4 text-white" /></div>
+          <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center">
+            <Shield className="w-4 h-4 text-white" />
+          </div>
           <span className="text-[16px] font-bold tracking-tight text-text-primary">TrueVault</span>
         </Link>
         <Link to="/" className="text-sm text-text-secondary hover:text-text-primary flex items-center transition-colors">
@@ -41,42 +174,251 @@ export default function PublicVerify() {
         </Link>
       </div>
 
-      <div className="flex items-center justify-center px-4 py-16">
-        <div className="w-full max-w-[620px]">
-          <div className="bg-white rounded-[20px] border border-border-light shadow-sm p-8 md:p-10 mb-6">
+      <div className="flex items-center justify-center px-4 py-12">
+        <div className="w-full max-w-[660px]">
+          <div className="bg-white rounded-[20px] border border-border-light shadow-sm p-8 sm:p-10 mb-6">
             <h2 className="text-2xl font-bold text-text-primary mb-2">Verify Asset Integrity</h2>
-            <p className="text-text-secondary text-[15px] mb-8">Check blockchain-backed ownership and integrity without accessing confidential contents.</p>
+            <p className="text-text-secondary text-[15px] mb-6">
+              Verify cryptographic ownership and tamper-evident records on the TrueVault ledger.
+            </p>
+
+            {/* Client-Side Document Dropzone */}
+            <div className="mb-6">
+              <label className="block text-sm font-semibold text-text-primary mb-2">
+                Document Fingerprinting (Client-Side)
+              </label>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                id="verify-file-input"
+                onChange={handleFileChange}
+                disabled={isHashing || loading}
+              />
+
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label="Upload document to calculate SHA-256 fingerprint"
+                onClick={() => { if (!isHashing && !loading) fileInputRef.current?.click(); }}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && !isHashing && !loading) {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className={`border-2 border-dashed rounded-[16px] p-6 sm:p-8 text-center transition-all cursor-pointer relative group ${
+                  isDragOver
+                    ? 'border-primary bg-primary/8 shadow-inner'
+                    : selectedFile
+                    ? 'border-emerald-300 bg-emerald-50/40'
+                    : 'border-border-light bg-[#F7F8FA] hover:border-primary/40 hover:bg-[#F4F6F8]'
+                }`}
+              >
+                {selectedFile ? (
+                  <div className="flex flex-col items-center">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 flex items-center justify-center mb-3">
+                      <FileCheck className="w-6 h-6 text-emerald-600" />
+                    </div>
+                    <span className="text-text-primary font-bold text-base max-w-full truncate px-4">
+                      {selectedFile.name}
+                    </span>
+                    <span className="text-text-secondary text-xs mt-1">
+                      {formatFileSize(selectedFile.size)}
+                    </span>
+                    {isHashing ? (
+                      <div className="mt-3 inline-flex items-center space-x-2 text-xs font-semibold text-primary bg-primary/10 px-3 py-1.5 rounded-full animate-pulse">
+                        <div className="w-3.5 h-3.5 border-2 border-primary border-t-transparent rounded-full animate-spin"></div>
+                        <span>Calculating SHA-256 fingerprint in browser...</span>
+                      </div>
+                    ) : (
+                      <span className="mt-2 text-xs text-emerald-700 font-medium">
+                        SHA-256 computed locally in browser
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleClearFile}
+                      aria-label="Remove document"
+                      className="absolute top-3 right-3 p-1.5 rounded-full bg-white border border-border-light text-text-muted hover:text-red-500 hover:bg-red-50 transition-colors shadow-xs"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center">
+                    <UploadCloud className="w-12 h-12 text-gray-300 mb-2.5 group-hover:text-primary transition-colors" />
+                    <span className="text-text-primary font-semibold text-sm mb-1">
+                      Click to select or drag & drop document
+                    </span>
+                    <span className="text-text-muted text-xs">
+                      Any document format supported • Max 50MB
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Privacy Notice */}
+              <div className="mt-3 p-3.5 rounded-xl bg-blue-50/80 border border-blue-200/70 text-xs text-blue-900 flex items-start space-x-2.5">
+                <Shield className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  <strong>Privacy Guarantee:</strong> Your document is hashed locally in your browser. The document itself is never uploaded for hash calculation. Only the SHA-256 fingerprint is sent when you choose to verify.
+                </span>
+              </div>
+
+              {hashingError && (
+                <div className="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center">
+                  <AlertTriangle className="w-4 h-4 mr-2 shrink-0 text-red-500" />
+                  <span>{hashingError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Separator */}
+            <div className="relative my-6">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-border-light"></div>
+              </div>
+              <div className="relative flex justify-center text-xs uppercase">
+                <span className="bg-white px-3 font-bold text-text-muted tracking-wider">
+                  Or verify by hash directly
+                </span>
+              </div>
+            </div>
+
+            {/* Verification Form */}
             <form onSubmit={handleVerify} className="space-y-5">
               <div>
-                <label className="block text-sm font-medium text-text-primary mb-1.5">Asset SHA-256 Hash</label>
-                <input type="text" value={query} onChange={e => setQuery(e.target.value)} placeholder="Enter Hash..." className="input-light text-lg" required />
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="block text-sm font-semibold text-text-primary">
+                    Asset SHA-256 Fingerprint
+                  </label>
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={handleCopyHash}
+                      className="text-xs text-primary hover:underline flex items-center font-medium"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 mr-1 text-emerald-600" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 mr-1" /> Copy Hash
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      setError('');
+                      setValidationError('');
+                      setResult(null);
+                    }}
+                    placeholder="e.g. e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                    className="input-light font-mono text-sm pr-10"
+                    disabled={loading || isHashing}
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('');
+                        setError('');
+                        setValidationError('');
+                        setResult(null);
+                      }}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
+                      aria-label="Clear hash input"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                {validationError && (
+                  <p className="text-xs text-red-600 mt-1.5 flex items-center">
+                    <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
+                    {validationError}
+                  </p>
+                )}
               </div>
-              <Button type="submit" isLoading={loading} className="w-full" size="lg"><Search className="w-4 h-4 mr-2" /> Verify Hash</Button>
+
+              <Button
+                type="submit"
+                disabled={loading || isHashing || !query}
+                isLoading={loading}
+                className="w-full"
+                size="lg"
+              >
+                <Search className="w-4 h-4 mr-2" /> Verify Asset Integrity
+              </Button>
             </form>
           </div>
 
+          {/* Verification Error Result */}
           {error && (
-            <div className="bg-white rounded-[18px] border border-red-200 p-6 flex items-center">
-              <AlertTriangle className="w-6 h-6 text-red-500 mr-4 shrink-0" />
-              <div><h4 className="text-red-700 font-bold">Verification Failed</h4><p className="text-sm text-red-600 mt-1">{error}</p></div>
+            <div className="bg-white rounded-[18px] border border-red-200 p-6 flex items-start shadow-xs">
+              <AlertTriangle className="w-6 h-6 text-red-500 mr-4 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-red-700 font-bold text-base">Verification Not Found</h4>
+                <p className="text-sm text-red-600 mt-1 leading-relaxed">{error}</p>
+              </div>
             </div>
           )}
 
+          {/* Verification Success Result */}
           {result && (
             <div className="bg-white rounded-[18px] border border-border-light shadow-sm p-8">
               <div className="flex items-center justify-between border-b border-border-light pb-5 mb-5">
                 <div className="flex items-center">
                   <CheckCircle className="w-7 h-7 text-emerald-500 mr-3" />
-                  <div><h3 className="text-lg font-bold text-text-primary">Asset Found</h3><p className="text-sm text-text-secondary mt-0.5">Record exists on TrueVault ledger</p></div>
+                  <div>
+                    <h3 className="text-lg font-bold text-text-primary">Asset Record Found</h3>
+                    <p className="text-sm text-text-secondary mt-0.5">
+                      {result.fileName ? `Matched from file: ${result.fileName}` : 'Cryptographic proof registered on TrueVault'}
+                    </p>
+                  </div>
                 </div>
-                <StatusBadge status="success" text="Live Network" />
+                <StatusBadge status="success" text="Verified Ledger" />
               </div>
               <div className="space-y-5">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                  <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">Blockchain Status</p><StatusBadge status={result.blockchainStatus === 'CONFIRMED' ? 'success' : 'warning'} text={result.blockchainStatus} /></div>
-                  <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">Integrity Verified</p><p className="text-sm font-mono text-text-secondary">{result.verified ? 'PASSED' : 'FAILED'}</p></div>
+                  <div>
+                    <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
+                      Blockchain Record Status
+                    </p>
+                    <StatusBadge
+                      status={result.blockchainStatus === 'CONFIRMED' ? 'success' : 'warning'}
+                      text={result.blockchainStatus}
+                    />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
+                      Integrity Verification
+                    </p>
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {result.verified ? 'PASSED (UNMODIFIED)' : 'FAILED (TAMPERED)'}
+                    </span>
+                  </div>
                 </div>
-                <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">Registered SHA-256 Hash</p><p className="text-sm font-mono text-primary bg-[#F4F6F8] p-3 rounded-xl border border-border-light break-all">{result.fileHash}</p></div>
+                <div>
+                  <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
+                    Verified SHA-256 Fingerprint
+                  </p>
+                  <p className="text-xs font-mono text-primary bg-[#F4F6F8] p-3 rounded-xl border border-border-light break-all select-all">
+                    {result.fileHash}
+                  </p>
+                </div>
               </div>
             </div>
           )}
