@@ -160,7 +160,7 @@ export default function Login() {
           <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center">
             <Shield className="w-4 h-4 text-white" />
           </div>
-          <span className="text-[16px] font-bold tracking-tight text-text-primary">TrueVault</span>
+          <span className="text-base font-bold tracking-tight text-text-primary">TrueVault</span>
         </Link>
         <Link to="/" className="text-sm text-text-secondary hover:text-text-primary flex items-center transition-colors">
           <ArrowLeft className="w-4 h-4 mr-1.5" /> Back to home
@@ -272,14 +272,14 @@ export default function Login() {
                 <p className="text-text-secondary text-[15px] mb-7">Verify your institutional credentials.</p>
                 <form onSubmit={handleCredsSubmit} className="space-y-5">
                   <div>
-                    <label className="block text-sm font-medium text-text-primary mb-1.5">Institution ID or Official Email</label>
-                    <input type="text" value={credId} onChange={e => { setCredId(e.target.value); setError(''); }}
+                    <label htmlFor="login-credId" className="block text-sm font-medium text-text-primary mb-1.5">Institution ID or Official Email</label>
+                    <input id="login-credId" type="text" value={credId} onChange={e => { setCredId(e.target.value); setError(''); }}
                       className="input-light" placeholder="e.g. user@institution.gov" />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-text-primary mb-1.5">Password</label>
+                    <label htmlFor="login-password" className="block text-sm font-medium text-text-primary mb-1.5">Password</label>
                     <div className="relative">
-                      <input type={showPassword ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError(''); }}
+                      <input id="login-password" type={showPassword ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError(''); }}
                         className="input-light pr-12" placeholder="Enter secure password" />
                       <button type="button" onClick={() => setShowPassword(!showPassword)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary">
@@ -297,7 +297,7 @@ export default function Login() {
               <div>
                 <h2 className="text-[26px] font-bold text-text-primary mb-2">Wallet Connection</h2>
                 <p className="text-text-secondary text-[15px] mb-7">Verify your cryptographic identity via Web3 wallet.</p>
-                <div className="p-6 border border-border-light rounded-[16px] bg-[#F7F8FA] text-center mb-6">
+                <div className="p-6 border border-border-light rounded-2xl bg-[#F7F8FA] text-center mb-6">
                   <Wallet className="w-10 h-10 text-text-muted mx-auto mb-4" />
                   {!wallet ? (
                     <div className="space-y-3">
@@ -328,11 +328,11 @@ export default function Login() {
                   <p className="text-xs text-amber-800"><strong>Notice:</strong> Biometric verification is simulated for prototype demonstration and does not represent real biometric authentication. No biometric data is accessed, generated, or stored.</p>
                 </div>
                 <div className="flex justify-center space-x-3 mb-7">
-                  <button onClick={() => changeBiometricType('fingerprint')}
+                  <button type="button" aria-label="Use fingerprint biometric" onClick={() => changeBiometricType('fingerprint')}
                     className={`p-4 rounded-[14px] border-2 transition-all ${biometricType === 'fingerprint' ? 'border-primary bg-primary/8' : 'border-border-light bg-white'}`}>
                     <Fingerprint className={`w-7 h-7 ${biometricType === 'fingerprint' ? 'text-primary' : 'text-text-muted'}`} />
                   </button>
-                  <button onClick={() => changeBiometricType('iris')}
+                  <button type="button" aria-label="Use iris biometric" onClick={() => changeBiometricType('iris')}
                     className={`p-4 rounded-[14px] border-2 transition-all ${biometricType === 'iris' ? 'border-primary bg-primary/8' : 'border-border-light bg-white'}`}>
                     <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${biometricType === 'iris' ? 'border-primary' : 'border-text-muted'}`}>
                       <div className={`w-2.5 h-2.5 rounded-full ${biometricType === 'iris' ? 'bg-primary' : 'bg-text-muted'}`}></div>

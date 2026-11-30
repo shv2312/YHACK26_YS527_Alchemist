@@ -88,13 +88,13 @@ export default function DashboardLayout() {
                 key={item.name}
                 to={item.path}
                 onClick={() => setIsMobileMenuOpen(false)}
-                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition-all duration-150 ${
+                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
                   isActive
                     ? 'bg-primary/10 text-white'
                     : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
                 }`}
               >
-                <Icon className={`w-[18px] h-[18px] ${isActive ? 'text-primary' : 'text-gray-500'}`} />
+                <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-primary' : 'text-gray-500'}`} />
                 <span>{item.name}</span>
               </Link>
             );
@@ -104,16 +104,16 @@ export default function DashboardLayout() {
         <div className="p-3 border-t border-white/8">
           <button
             onClick={handleLogout}
-            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-[14px] font-medium text-gray-400 hover:text-red-400 hover:bg-red-500/10 transition-all"
+            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-400 hover:text-red-400 hover:bg-red-500/10 transition-all"
           >
-            <LogOut className="w-[18px] h-[18px]" />
+            <LogOut className="w-4.5 h-4.5" />
             <span>Logout Session</span>
           </button>
         </div>
       </aside>
 
       {/* ===== DESKTOP SIDEBAR ===== */}
-      <aside className="hidden md:flex w-[240px] bg-[#0B0F17] border-r border-white/8 flex-col shrink-0">
+      <aside className="hidden md:flex w-60 bg-[#0B0F17] border-r border-white/8 flex-col shrink-0">
         <div className="p-5 flex items-center space-x-2.5">
           <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center">
             <Shield className="w-5 h-5 text-white" />
@@ -127,12 +127,12 @@ export default function DashboardLayout() {
             const isActive = location.pathname === item.path;
             return (
               <Link key={item.name} to={item.path}
-                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition-all duration-150 ${
+                className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
                   isActive
                     ? 'bg-primary/10 text-white'
                     : 'text-gray-500 hover:text-gray-300 hover:bg-white/5'
                 }`}>
-                <Icon className={`w-[18px] h-[18px] ${isActive ? 'text-primary' : 'text-gray-600'}`} />
+                <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-primary' : 'text-gray-600'}`} />
                 <span>{item.name}</span>
               </Link>
             );
@@ -141,8 +141,8 @@ export default function DashboardLayout() {
 
         <div className="p-3 border-t border-white/8">
           <button onClick={handleLogout}
-            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-[14px] font-medium text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-all">
-            <LogOut className="w-[18px] h-[18px]" />
+            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-all">
+            <LogOut className="w-4.5 h-4.5" />
             <span>Logout Session</span>
           </button>
         </div>
@@ -173,7 +173,7 @@ export default function DashboardLayout() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-lg sm:text-[20px] font-bold text-text-primary tracking-tight truncate">
+            <h1 className="text-lg sm:text-xl font-bold text-text-primary tracking-tight truncate">
               {navItems.find(i => i.path === location.pathname)?.name || 'TrueVault'}
             </h1>
           </div>

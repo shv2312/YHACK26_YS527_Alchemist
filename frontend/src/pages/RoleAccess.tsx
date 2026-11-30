@@ -26,7 +26,7 @@ export default function RoleAccess() {
 
   return (
     <div className="space-y-8 max-w-6xl">
-      <div className="bg-amber-50 border border-amber-200 p-5 rounded-[16px] flex items-start">
+      <div className="bg-amber-50 border border-amber-200 p-5 rounded-2xl flex items-start">
         <ShieldAlert className="w-5 h-5 text-amber-600 mr-3 mt-0.5 shrink-0" />
         <div>
           <h3 className="text-sm font-bold text-amber-800">Role-Based Access Control Active</h3>
@@ -39,10 +39,10 @@ export default function RoleAccess() {
           <div className="bg-white rounded-[18px] border border-border-light p-6">
             <h3 className="text-lg font-bold text-text-primary mb-5 border-b border-border-light pb-4">Grant Access</h3>
             <form className="space-y-5" onSubmit={handleGrant}>
-              <div><label className="block text-sm font-medium text-text-primary mb-1.5">Wallet Address</label><input type="text" value={wallet} onChange={e => setWallet(e.target.value)} placeholder="0x..." className="input-light font-mono text-sm" required /></div>
+              <div><label htmlFor="grant-wallet" className="block text-sm font-medium text-text-primary mb-1.5">Wallet Address</label><input id="grant-wallet" type="text" value={wallet} onChange={e => setWallet(e.target.value)} placeholder="0x..." className="input-light font-mono text-sm" required /></div>
               <div>
-                <label className="block text-sm font-medium text-text-primary mb-1.5">Assign Role</label>
-                <select value={role} onChange={e => setRole(e.target.value)} className="input-light appearance-none">{mockRoles.map(r => <option key={r} value={r}>{r}</option>)}</select>
+                <label htmlFor="grant-role" className="block text-sm font-medium text-text-primary mb-1.5">Assign Role</label>
+                <select id="grant-role" value={role} onChange={e => setRole(e.target.value)} className="input-light appearance-none">{mockRoles.map(r => <option key={r} value={r}>{r}</option>)}</select>
                 <div className="mt-2 p-3 bg-[#F7F8FA] rounded-xl border border-border-light"><p className="text-xs text-text-secondary">{roleDescs[role]}</p></div>
               </div>
               <Button type="submit" disabled={true} className="w-full" size="lg"><UserCheck className="w-4 h-4 mr-2" /> Issue Permission (Disabled)</Button>

@@ -167,7 +167,7 @@ export default function PublicVerify() {
           <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center">
             <Shield className="w-4 h-4 text-white" />
           </div>
-          <span className="text-[16px] font-bold tracking-tight text-text-primary">TrueVault</span>
+          <span className="text-base font-bold tracking-tight text-text-primary">TrueVault</span>
         </Link>
         <Link to="/" className="text-sm text-text-secondary hover:text-text-primary flex items-center transition-colors">
           <ArrowLeft className="w-4 h-4 mr-1.5" /> Back to home
@@ -211,7 +211,7 @@ export default function PublicVerify() {
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
-                className={`border-2 border-dashed rounded-[16px] p-6 sm:p-8 text-center transition-all cursor-pointer relative group ${
+                className={`border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center transition-all cursor-pointer relative group ${
                   isDragOver
                     ? 'border-primary bg-primary/8 shadow-inner'
                     : selectedFile

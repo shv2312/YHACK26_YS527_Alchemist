@@ -39,7 +39,7 @@ export const authService = {
   logout: async () => {
     try {
       await api.post('/auth/logout');
-    } catch (e) {
+    } catch {
       console.warn('Logout API failed, proceeding with local logout');
     } finally {
       localStorage.removeItem('truevault_token');

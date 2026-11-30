@@ -69,9 +69,8 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     <ToastContext.Provider value={{ showToast, success, error, warning, info, dismissToast }}>
       {children}
       {/* Toast viewport with live region */}
-      <div
+      <section
         className="fixed bottom-5 right-5 z-50 flex flex-col space-y-3 max-w-sm w-full pointer-events-none px-4 sm:px-0"
-        role="region"
         aria-label="Notifications"
       >
         {toasts.map((toast) => {
@@ -111,11 +110,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             </div>
           );
         })}
-      </div>
+      </section>
     </ToastContext.Provider>
   );
 };
 
+// oxlint-disable-next-line react/only-export-components
+// eslint-disable-next-line react-refresh/only-export-components
 export const useToast = (): ToastContextType => {
   const context = useContext(ToastContext);
   if (!context) {

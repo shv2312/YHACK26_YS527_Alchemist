@@ -16,7 +16,7 @@ export default function Landing() {
             <span className="text-[17px] font-bold tracking-tight text-white">TrueVault</span>
           </Link>
 
-          <div className="hidden md:flex items-center space-x-8 text-[14px] font-medium text-gray-400">
+          <div className="hidden md:flex items-center space-x-8 text-sm font-medium text-gray-400">
             <a href="#how-it-works" className="hover:text-white transition-colors">How It Works</a>
             <a href="#security" className="hover:text-white transition-colors">Security</a>
             <a href="#use-cases" className="hover:text-white transition-colors">Use Cases</a>
@@ -49,7 +49,7 @@ export default function Landing() {
             <span>Hackathon Prototype v1.0</span>
           </div>
 
-          <h1 className="text-[56px] md:text-[72px] font-extrabold text-white tracking-tight leading-[1.05] mb-6">
+          <h1 className="text-[56px] md:text-7xl font-extrabold text-white tracking-tight leading-[1.05] mb-6">
             Secure ownership.<br />
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#3B82F6] to-[#7C3AED]">Controlled access.</span><br />
             Verifiable trust.
@@ -191,7 +191,7 @@ export default function Landing() {
                 <div className="w-12 h-12 rounded-2xl bg-primary/8 flex items-center justify-center mb-6">
                   <uc.icon className="w-6 h-6 text-primary" />
                 </div>
-                <h3 className="text-[18px] font-bold text-text-primary mb-2">{uc.title}</h3>
+                <h3 className="text-lg font-bold text-text-primary mb-2">{uc.title}</h3>
                 <p className="text-[15px] text-text-secondary leading-relaxed">{uc.desc}</p>
               </div>
             ))}

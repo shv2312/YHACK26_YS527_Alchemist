@@ -69,7 +69,7 @@ export default function Dashboard() {
           { label: 'Shared Assets', value: sharedCount, icon: Share2, color: 'text-blue-600', bg: 'bg-blue-50' },
           { label: 'Pending Tx', value: pendingCount, icon: Cpu, color: 'text-amber-600', bg: 'bg-amber-50' }
         ].map(stat => (
-          <div key={stat.label} className="bg-white rounded-[16px] border border-border-light p-6">
+          <div key={stat.label} className="bg-white rounded-2xl border border-border-light p-6">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">{stat.label}</p>

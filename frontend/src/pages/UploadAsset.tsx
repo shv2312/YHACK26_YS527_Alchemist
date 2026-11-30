@@ -84,7 +84,7 @@ export default function UploadAsset() {
                   <AlertTriangle className="w-4 h-4 mr-2.5 shrink-0 mt-0.5" /><span>{error}</span>
                 </div>
               )}
-              <div className="border-2 border-dashed border-border-light bg-[#F7F8FA] rounded-[16px] p-10 text-center hover:border-primary/40 transition-all cursor-pointer relative group">
+              <div className="border-2 border-dashed border-border-light bg-[#F7F8FA] rounded-2xl p-10 text-center hover:border-primary/40 transition-all cursor-pointer relative group">
                 <input type="file" id="file-upload" className="hidden" onChange={handleFileChange} disabled={uploadState > 0} accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" />
                 <label htmlFor="file-upload" className={`block w-full ${uploadState > 0 ? 'cursor-default' : 'cursor-pointer'}`}>
                   {file ? (

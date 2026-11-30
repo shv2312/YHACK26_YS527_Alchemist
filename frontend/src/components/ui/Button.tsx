@@ -16,7 +16,7 @@ export const Button = ({ children, variant = 'primary', size = 'md', className =
     lg: "px-8 py-3.5 text-base",
   };
 
-  const radius = pill ? 'rounded-full' : 'rounded-[12px]';
+  const radius = pill ? 'rounded-full' : 'rounded-xl';
 
   const variants: Record<string, string> = {
     primary: "bg-primary text-white hover:bg-primary-dark shadow-sm",
