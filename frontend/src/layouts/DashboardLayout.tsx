@@ -1,6 +1,6 @@
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { Shield, LayoutDashboard, FileUp, Users, History, LogOut, Menu, X } from 'lucide-react';
-import { authService } from '../services/api';
+import type { Role } from '../config/institutions';
 import { useAuth } from '../context/AuthContext';
 import { useEffect, useState } from 'react';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -28,17 +28,17 @@ export default function DashboardLayout() {
 
   const handleLogout = async () => {
     setIsMobileMenuOpen(false);
-    await authService.logout();
-    logout();
+    await logout();
     navigate('/login');
   };
 
-  const navItems = [
-    { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
-    { name: 'Upload Asset', path: '/upload', icon: FileUp },
-    { name: 'Role Access', path: '/roles', icon: Users },
-    { name: 'Audit Trail', path: '/audit', icon: History },
+  const allNavItems: Array<{ name: string; path: string; icon: any; roles: Role[] }> = [
+    { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'OWNER', 'OFFICIAL', 'VERIFIER'] },
+    { name: 'Upload Asset', path: '/upload', icon: FileUp, roles: ['ADMIN', 'OWNER'] },
+    { name: 'Role Access', path: '/roles', icon: Users, roles: ['ADMIN', 'OWNER', 'OFFICIAL', 'VERIFIER'] },
+    { name: 'Audit Trail', path: '/audit', icon: History, roles: ['ADMIN', 'OWNER', 'OFFICIAL', 'VERIFIER'] },
   ];
+  const navItems = allNavItems.filter(item => !role || item.roles.includes(role));
 
   if (!isAuthenticated) return null;
 

@@ -28,7 +28,6 @@ export default function Login() {
   const [roleMismatchNotice, setRoleMismatchNotice] = useState<string>('');
   const [credId, setCredId] = useState('');
   const [password, setPassword] = useState('');
-  const [wallet, setWallet] = useState('');
   const [biometricType, setBiometricType] = useState<'fingerprint' | 'iris'>('fingerprint');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -56,31 +55,19 @@ export default function Login() {
     e.preventDefault();
     setError('');
     if (!credId || !password) { setError('Please enter all required credentials.'); return; }
-    
-    const isDemoModeEnabled = import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true';
-    
-    if (!isDemoModeEnabled) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (credId.includes('@') && !emailRegex.test(credId)) { setError('Invalid email format'); return; }
-    }
-    
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (credId.includes('@') && !emailRegex.test(credId)) { setError('Invalid email format'); return; }
+
     setLoading(true);
     try {
-      if (isDemoModeEnabled) {
-        localStorage.setItem('truevault_demo_mode', 'true');
-        login(selectedInst?.name || 'Unknown', selectedRole || 'VERIFIER', credId, true);
-        setPassword('');
-        navigate('/dashboard');
-        return;
-      }
-      
       const res = await authService.login(credId, password);
-      if (!res || !res.user) {
-        throw new Error('Authentication response did not contain user data.');
+      if (!res || !res.user || !res.token) {
+        throw new Error('Authentication response did not contain a valid session token and user.');
       }
 
       const authoritativeRole = (res.user.role as Role) || 'VERIFIER';
-      const authoritativeWallet = res.user.walletAddress || wallet || res.user.username || '0xDemo';
+      const authoritativeWallet = res.user.walletAddress || '';
 
       setVerifiedUser({
         id: res.user.id,
@@ -104,23 +91,27 @@ export default function Login() {
       if (err.response?.status === 401) {
         setError('Username or password is incorrect.');
       } else if (err.response?.status === 400) {
-        setError('Please enter all required credentials.');
+        setError(err.response?.data?.error || 'Please enter all required credentials.');
+      } else if (err.response?.status === 429) {
+        setError(err.response?.data?.error || 'Too many login attempts. Please try again later.');
       } else if (!err.response && err.request) {
         setError('Authentication service is unavailable.');
       } else {
-        setError('Authentication response was invalid.');
+        setError(err.response?.data?.error || err.message || 'Authentication failed.');
       }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleWalletConnect = () => { setLoading(true); setTimeout(() => { setWallet('0x71C...976F'); setLoading(false); }, 1000); };
-  const handleWalletNext = () => { if (!wallet) return; setStep(5); };
+  const handleWalletNext = () => {
+    if (!verifiedUser) return;
+    setStep(5);
+  };
 
   const handleBiometric = (simulateFailure = false) => {
     setError('');
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !verifiedUser) {
       setError('Please sign in before continuing.');
       setStep(3);
       return;
@@ -133,15 +124,15 @@ export default function Login() {
           setError('Demo biometric verification failed.'); 
           return; 
         }
-        // Authoritative role from backend is preserved
-        const finalRole = verifiedUser?.role || selectedRole || 'VERIFIER';
-        const finalWallet = wallet || verifiedUser?.walletAddress || '0xDemo';
+        // Preserve authoritative role and database wallet address
+        const finalRole = verifiedUser.role;
+        const finalWallet = verifiedUser.walletAddress;
         login(selectedInst?.name || 'Unknown', finalRole, finalWallet, false);
         navigate('/dashboard');
       } finally {
         setLoading(false);
       }
-    }, 2000);
+    }, 800);
   };
 
   const changeBiometricType = (type: 'fingerprint' | 'iris') => {
@@ -295,28 +286,19 @@ export default function Login() {
             {/* STEP 4: Wallet */}
             {step === 4 && (
               <div>
-                <h2 className="text-[26px] font-bold text-text-primary mb-2">Wallet Connection</h2>
-                <p className="text-text-secondary text-[15px] mb-7">Verify your cryptographic identity via Web3 wallet.</p>
+                <h2 className="text-[26px] font-bold text-text-primary mb-2">Account Wallet</h2>
+                <p className="text-text-secondary text-[15px] mb-7">Confirm the wallet address registered to your authenticated account.</p>
                 <div className="p-6 border border-border-light rounded-2xl bg-[#F7F8FA] text-center mb-6">
-                  <Wallet className="w-10 h-10 text-text-muted mx-auto mb-4" />
-                  {!wallet ? (
-                    <div className="space-y-3">
-                      <Button disabled variant="secondary" className="w-full opacity-50 cursor-not-allowed" size="md">Connect MetaMask (Coming Soon)</Button>
-                      <div className="text-xs text-text-muted py-1">OR</div>
-                      <Button onClick={handleWalletConnect} isLoading={loading} className="w-full" size="md">Use Demo Wallet</Button>
-                      <p className="text-xs text-amber-600 mt-2">Demo identity connection — not a live blockchain wallet.</p>
+                  <Wallet className="w-10 h-10 text-primary mx-auto mb-4" />
+                  <div>
+                    <div className="inline-flex items-center px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-mono mb-3 break-all">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 mr-2 shrink-0"></span>
+                      {verifiedUser?.walletAddress ? `Registered: ${verifiedUser.walletAddress}` : 'No wallet configured on account'}
                     </div>
-                  ) : (
-                    <div>
-                      <div className="inline-flex items-center px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-mono mb-3">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 mr-2 animate-pulse"></span>
-                        Connected: {wallet}
-                      </div>
-                      <p className="text-sm text-text-secondary">Network: Sepolia Testnet (Demo)</p>
-                    </div>
-                  )}
+                    <p className="text-sm text-text-secondary">Account Role: {verifiedUser?.role}</p>
+                  </div>
                 </div>
-                <Button onClick={handleWalletNext} disabled={!wallet} className="w-full" size="lg">Continue Verification</Button>
+                <Button onClick={handleWalletNext} disabled={!verifiedUser} className="w-full" size="lg">Continue Verification</Button>
               </div>
             )}
 

@@ -151,8 +151,10 @@ export default function PublicVerify() {
     } catch (err: any) {
       if (err.response?.status === 404) {
         setError('No registered asset found matching this SHA-256 fingerprint on the TrueVault ledger.');
+      } else if (err.response?.status === 400) {
+        setError(err.response?.data?.error || 'Invalid SHA-256 format. Expected exactly 64 hexadecimal characters.');
       } else {
-        setError('Verification service unavailable. Please check your connection and try again.');
+        setError(err.response?.data?.error || 'Verification service unavailable. Please check your connection and try again.');
       }
     } finally {
       setLoading(false);
@@ -320,10 +322,16 @@ export default function PublicVerify() {
                     type="text"
                     value={query}
                     onChange={(e) => {
-                      setQuery(e.target.value);
+                      const nextVal = e.target.value;
+                      setQuery(nextVal);
                       setError('');
                       setValidationError('');
                       setResult(null);
+                      if (!nextVal.trim() && selectedFile) {
+                        setSelectedFile(null);
+                        setHashingError('');
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }
                     }}
                     placeholder="e.g. e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                     className="input-light font-mono text-sm pr-10"
@@ -332,12 +340,7 @@ export default function PublicVerify() {
                   {query && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setQuery('');
-                        setError('');
-                        setValidationError('');
-                        setResult(null);
-                      }}
+                      onClick={() => handleClearFile()}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
                       aria-label="Clear hash input"
                     >
@@ -376,20 +379,51 @@ export default function PublicVerify() {
             </div>
           )}
 
-          {/* Verification Success Result */}
+          {/* Verification Result */}
           {result && (
-            <div className="bg-white rounded-[18px] border border-border-light shadow-sm p-8">
+            <div className={`bg-white rounded-[18px] border shadow-sm p-8 ${result.verified ? 'border-border-light' : 'border-red-200'}`}>
               <div className="flex items-center justify-between border-b border-border-light pb-5 mb-5">
                 <div className="flex items-center">
-                  <CheckCircle className="w-7 h-7 text-emerald-500 mr-3" />
+                  {result.verified ? (
+                    <CheckCircle className="w-7 h-7 text-emerald-500 mr-3" />
+                  ) : (
+                    <AlertTriangle className="w-7 h-7 text-red-500 mr-3" />
+                  )}
                   <div>
-                    <h3 className="text-lg font-bold text-text-primary">Asset Record Found</h3>
+                    <h3 className="text-lg font-bold text-text-primary">
+                      {result.verified ? 'Asset Record Verified' : 'Integrity Verification Failed'}
+                    </h3>
                     <p className="text-sm text-text-secondary mt-0.5">
-                      {result.fileName ? `Matched from file: ${result.fileName}` : 'Cryptographic proof registered on TrueVault'}
+                      {result.verified
+                        ? (result.fileName ? `Matched from file: ${result.fileName}` : 'Cryptographic proof verified on TrueVault')
+                        : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
+                        ? 'Blockchain verification service is currently unavailable.'
+                        : result.blockchainStatus === 'TAMPER_DETECTED'
+                        ? 'Stored file integrity check failed or ciphertext was altered.'
+                        : 'Asset record is not confirmed or integrity check failed.'}
                     </p>
                   </div>
                 </div>
-                <StatusBadge status="success" text="Verified Ledger" />
+                <StatusBadge
+                  status={
+                    result.verified
+                      ? result.blockchainStatus === 'DEMO'
+                        ? 'info'
+                        : 'success'
+                      : 'danger'
+                  }
+                  text={
+                    result.verified
+                      ? result.blockchainStatus === 'DEMO'
+                        ? 'Demo Ledger'
+                        : 'Verified Ledger'
+                      : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
+                      ? 'Blockchain Unavailable'
+                      : result.blockchainStatus === 'TAMPER_DETECTED'
+                      ? 'Tamper Detected'
+                      : 'Verification Failed'
+                  }
+                />
               </div>
               <div className="space-y-5">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -398,7 +432,15 @@ export default function PublicVerify() {
                       Blockchain Record Status
                     </p>
                     <StatusBadge
-                      status={result.blockchainStatus === 'CONFIRMED' ? 'success' : 'warning'}
+                      status={
+                        result.blockchainStatus === 'CONFIRMED'
+                          ? 'success'
+                          : result.blockchainStatus === 'DEMO'
+                          ? 'info'
+                          : result.blockchainStatus === 'PENDING'
+                          ? 'warning'
+                          : 'danger'
+                      }
                       text={result.blockchainStatus}
                     />
                   </div>
@@ -406,8 +448,20 @@ export default function PublicVerify() {
                     <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
                       Integrity Verification
                     </p>
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      {result.verified ? 'PASSED (UNMODIFIED)' : 'FAILED (TAMPERED)'}
+                    <span
+                      className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-bold border ${
+                        result.verified
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-red-50 text-red-700 border-red-200'
+                      }`}
+                    >
+                      {result.verified
+                        ? 'PASSED (UNMODIFIED)'
+                        : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
+                        ? 'FAILED (BLOCKCHAIN UNAVAILABLE)'
+                        : result.blockchainStatus === 'PENDING' || result.blockchainStatus === 'FAILED'
+                        ? 'FAILED (UNCONFIRMED RECORD)'
+                        : 'FAILED (TAMPERED)'}
                     </span>
                   </div>
                 </div>

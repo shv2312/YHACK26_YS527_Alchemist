@@ -33,29 +33,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     
     const checkAuth = async () => {
       try {
-        const isDemo = localStorage.getItem('truevault_demo_mode') === 'true';
-        if (isDemo) {
-          if (isMounted) {
-            setAuthState({
-              institutionName: 'TrueVault Demo',
-              role: 'ADMIN',
-              walletAddress: '0xDemoWallet',
-              isAuthenticated: true,
-              isDemoMode: true,
-              isLoading: false,
-            });
-          }
-          return;
-        }
-        
         const token = localStorage.getItem('truevault_token');
         if (token) {
+          localStorage.removeItem('truevault_demo_mode');
           const data = await authService.getCurrentUser();
           if (isMounted && data?.user) {
             const authoritativeRole = (data.user.role as Role) || 'VERIFIER';
-            const authoritativeWallet = data.user.walletAddress || data.user.username || '0xVerified';
+            const authoritativeWallet = data.user.walletAddress ?? null;
+            const storedInstitution = localStorage.getItem('truevault_institution_name');
             setAuthState({
-              institutionName: 'TrueVault Integrated',
+              institutionName: storedInstitution || 'TrueVault Integrated',
               role: authoritativeRole,
               walletAddress: authoritativeWallet,
               isAuthenticated: true,
@@ -63,6 +50,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               isLoading: false,
             });
           }
+          return;
+        }
+
+        const isDemo = Boolean(import.meta.env.DEV && localStorage.getItem('truevault_demo_mode') === 'true');
+        if (isDemo) {
+          localStorage.removeItem('truevault_demo_mode');
         }
       } catch (error) {
         console.warn('Auth check failed:', error);
@@ -81,6 +74,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const login = (institutionName: string, role: Role, walletAddress: string, isDemoMode: boolean = false) => {
+    if (institutionName && institutionName !== 'Unknown') {
+      localStorage.setItem('truevault_institution_name', institutionName);
+    } else {
+      localStorage.removeItem('truevault_institution_name');
+    }
     setAuthState({
       institutionName,
       role,
@@ -93,6 +91,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const logout = async () => {
     localStorage.removeItem('truevault_demo_mode');
+    localStorage.removeItem('truevault_institution_name');
     await authService.logout();
     setAuthState({
       institutionName: null,

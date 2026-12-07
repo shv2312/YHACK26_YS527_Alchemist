@@ -1,4 +1,4 @@
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useState, useEffect, useCallback } from 'react';
 import { assetService } from '../services/api';
 import { Download, Shield, Key, Eye, Ban, CheckCircle2, FileText, ArrowLeft, Clock, Search, RotateCcw } from 'lucide-react';
@@ -9,18 +9,45 @@ import { useToast } from '../context/ToastContext';
 
 export default function AssetDetails() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { role } = useAuth();
   const toast = useToast();
-  const [asset, setAsset] = useState<any>(null);
+  const [assetState, setAssetState] = useState<{ id: string | undefined; data: any; error: string }>({
+    id: undefined,
+    data: null,
+    error: ''
+  });
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditLoading, setAuditLoading] = useState<boolean>(true);
   const [auditError, setAuditError] = useState<string>('');
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
-    assetService.getAssets().then(data => {
-      setAsset(data.find((a: any) => a.id === id));
-    });
+    if (!id) return;
+    let mounted = true;
+    assetService.getAssetDetails(id)
+      .then(data => {
+        if (mounted) {
+          setAssetState({ id, data, error: '' });
+        }
+      })
+      .catch((err: any) => {
+        if (!mounted) return;
+        const status = err?.response?.status;
+        const message =
+          status === 403
+            ? 'Access Denied: You do not have permission to view this asset.'
+            : status === 404
+            ? 'Asset not found.'
+            : err?.response?.data?.error || err?.message || 'Failed to load asset details.';
+        setAssetState({ id, data: null, error: message });
+      });
+    return () => { mounted = false; };
   }, [id]);
+
+  const assetLoading = Boolean(id && assetState.id !== id);
+  const asset = assetState.id === id ? assetState.data : null;
+  const assetError = !id ? 'Asset ID is required.' : assetState.id === id ? assetState.error : '';
 
   const loadAuditTrail = useCallback(() => {
     if (!id) return;
@@ -49,10 +76,23 @@ export default function AssetDetails() {
     loadAuditTrail();
   }, [loadAuditTrail]);
 
-  if (!asset) return (
+  if (assetLoading) return (
     <div className="flex flex-col items-center justify-center h-64 text-text-muted">
       <div className="w-7 h-7 border-2 border-primary border-t-transparent rounded-full animate-spin mb-3"></div>
       Loading details...
+    </div>
+  );
+
+  if (assetError || !asset) return (
+    <div className="max-w-3xl space-y-4">
+      <Link to="/dashboard" className="flex items-center text-sm text-text-secondary hover:text-text-primary transition-colors w-fit">
+        <ArrowLeft className="w-4 h-4 mr-1.5" /> Back to Vault
+      </Link>
+      <div className="bg-white rounded-[18px] border border-red-200 p-8 text-center">
+        <Ban className="w-10 h-10 text-red-500 mx-auto mb-3" />
+        <h2 className="text-lg font-bold text-text-primary mb-1">Unable to Open Asset</h2>
+        <p className="text-sm text-red-600">{assetError || 'Asset not found.'}</p>
+      </div>
     </div>
   );
 
@@ -68,10 +108,44 @@ export default function AssetDetails() {
       a.download = asset.name || 'document';
       document.body.appendChild(a);
       a.click();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        if (document.body.contains(a)) {
+          document.body.removeChild(a);
+        }
+        window.URL.revokeObjectURL(url);
+      }, 1000);
       toast.success(`Download started for ${asset.name}`, 'Asset Decrypted');
     } catch {
       toast.error('Failed to download or decrypt asset. Ensure you have valid access permissions.', 'Download Failed');
+    }
+  };
+
+  const handleRetryMint = async () => {
+    setRetrying(true);
+    try {
+      const res = await assetService.retryMint(asset.id);
+      toast.success(res.message || 'Blockchain minting retry succeeded!', 'Minting Confirmed');
+      setAssetState((prev) =>
+        prev.data
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                blockchainStatus: res.asset?.status || 'CONFIRMED',
+                nftTokenId: res.asset?.nftTokenId || prev.data.nftTokenId
+              }
+            }
+          : prev
+      );
+    } catch (err: any) {
+      const apiErr = err?.response?.data?.error;
+      const apiDetails = err?.response?.data?.details;
+      const msg = apiErr
+        ? (apiDetails ? `${apiErr}: ${apiDetails}` : apiErr)
+        : err?.message || 'Minting retry failed';
+      toast.error(msg, 'Retry Failed');
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -115,11 +189,19 @@ export default function AssetDetails() {
               </div>
             </div>
           </div>
-          {hasAccess ? (
-            <Button size="md" onClick={handleDownload}><Download className="w-4 h-4 mr-2" /> Download</Button>
-          ) : (
-            <Button disabled variant="secondary"><Ban className="w-4 h-4 mr-2" /> Access Denied</Button>
-          )}
+          <div className="flex items-center space-x-3">
+            {(isOwner || role === 'ADMIN') && asset.blockchainStatus === 'FAILED' && (
+              <Button size="md" variant="secondary" onClick={handleRetryMint} disabled={retrying}>
+                <RotateCcw className={`w-4 h-4 mr-2 ${retrying ? 'animate-spin' : ''}`} />
+                {retrying ? 'Retrying...' : 'Retry Mint'}
+              </Button>
+            )}
+            {hasAccess ? (
+              <Button size="md" onClick={handleDownload}><Download className="w-4 h-4 mr-2" /> Download</Button>
+            ) : (
+              <Button disabled variant="secondary"><Ban className="w-4 h-4 mr-2" /> Access Denied</Button>
+            )}
+          </div>
         </div>
 
         <div className="p-8 grid grid-cols-1 lg:grid-cols-2 gap-10">
@@ -127,7 +209,14 @@ export default function AssetDetails() {
             <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider border-b border-border-light pb-3">Cryptographic Metadata</h3>
             <div className="space-y-5">
               <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1 flex items-center"><Shield className="w-3.5 h-3.5 mr-1.5 text-primary" /> Owner Wallet</p><p className="text-sm font-mono text-text-primary break-all">{asset.ownerWallet}</p></div>
-              <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1 flex items-center"><Key className="w-3.5 h-3.5 mr-1.5 text-accent" /> NFT Token ID</p><p className="text-sm font-mono text-accent bg-accent/8 inline-block px-2.5 py-1 rounded-lg border border-accent/20">#{asset.nftTokenId}</p></div>
+              <div>
+                <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1 flex items-center"><Key className="w-3.5 h-3.5 mr-1.5 text-accent" /> NFT Token ID</p>
+                {(asset.blockchainStatus === 'CONFIRMED' || asset.blockchainStatus === 'DEMO') && asset.nftTokenId ? (
+                  <p className="text-sm font-mono text-accent bg-accent/8 inline-block px-2.5 py-1 rounded-lg border border-accent/20">#{asset.nftTokenId}</p>
+                ) : (
+                  <p className="text-sm font-mono text-text-muted bg-[#F4F6F8] inline-block px-2.5 py-1 rounded-lg border border-border-light">Not minted</p>
+                )}
+              </div>
               <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1 flex items-center"><CheckCircle2 className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> SHA-256 Hash</p><p className="text-xs font-mono text-text-secondary break-all bg-[#F4F6F8] p-3 rounded-xl border border-border-light">{asset.fileHash}</p></div>
             </div>
             <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider border-b border-border-light pb-3 pt-4">Network Status</h3>
@@ -138,7 +227,18 @@ export default function AssetDetails() {
               </div>
               <div className="flex items-center justify-between p-4 rounded-xl bg-[#F7F8FA] border border-border-light">
                 <span className="text-sm text-text-secondary">Blockchain</span>
-                <StatusBadge status={asset.blockchainStatus === 'CONFIRMED' ? 'success' : 'warning'} text={asset.blockchainStatus} />
+                <StatusBadge
+                  status={
+                    asset.blockchainStatus === 'CONFIRMED'
+                      ? 'success'
+                      : asset.blockchainStatus === 'FAILED'
+                      ? 'danger'
+                      : asset.blockchainStatus === 'DEMO'
+                      ? 'info'
+                      : 'warning'
+                  }
+                  text={asset.blockchainStatus}
+                />
               </div>
             </div>
           </div>
@@ -161,14 +261,14 @@ export default function AssetDetails() {
                   <Button
                     variant="secondary"
                     className="justify-start"
-                    onClick={() => toast.info('Role-based permission delegation is currently handled via institutional policy.', 'Access Control')}
+                    onClick={() => navigate(`/roles?assetId=${asset.id}`)}
                   >
                     <Shield className="w-4 h-4 mr-2 text-blue-500" /> Grant Access
                   </Button>
                   <Button
                     variant="secondary"
                     className="justify-start border-red-200 hover:bg-red-50"
-                    onClick={() => toast.warning('Permission revocation is currently handled via institutional policy.', 'Access Control')}
+                    onClick={() => navigate(`/roles?assetId=${asset.id}`)}
                   >
                     <Ban className="w-4 h-4 mr-2 text-red-500" /> Revoke Access
                   </Button>

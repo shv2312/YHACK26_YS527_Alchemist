@@ -2,7 +2,11 @@ import 'dotenv/config';
 import express from 'express';
 import cors, { CorsOptions } from 'cors';
 import router from './routes';
+import { PrismaClient } from '@prisma/client';
 import { validateStartupConfig } from './configValidator';
+import { rehydrateRevokedTokensOnStartup } from './auth';
+import { blockchainAdapter, initializeBlockchainAdapter, IBlockchainAdapter, MockBlockchainAdapter } from './blockchainAdapter';
+import { reconcilePendingAssets, warmPermissionCursorsOnStartup } from './reconciliation';
 
 // Execute early startup configuration validation
 if (process.env.NODE_ENV !== 'test') {
@@ -134,12 +138,154 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   res.status(500).json({ error: 'Internal server error' });
 });
 
+/**
+ * Verifies blockchain provider chain identity, contract bytecode, and relayer readiness at startup
+ * in real blockchain mode. Fails closed on unavailable or incompatible setups (PRE-6F-Q-04).
+ */
+export async function verifyBlockchainStartup(
+  adapter: Pick<IBlockchainAdapter, 'verifyNetwork'> & { verifyStartupReadiness?: () => Promise<void> } = blockchainAdapter,
+  mode: string | undefined = process.env.BLOCKCHAIN_MODE
+): Promise<void> {
+  if (mode !== 'real') {
+    return;
+  }
+  if (typeof adapter.verifyStartupReadiness === 'function') {
+    await adapter.verifyStartupReadiness();
+    return;
+  }
+  await adapter.verifyNetwork();
+}
+
+/**
+ * Rehydrates persisted DEMO/CONFIRMED assets, permission grants/revocations, and registered
+ * identities into the in-memory MockBlockchainAdapter chronologically on startup so state
+ * survives server restarts while keeping unknown tokens and unregistered identities fail-closed.
+ */
+export async function rehydrateMockAssetsOnStartup(
+  deps: {
+    db?: {
+      asset: { findMany: (args: any) => Promise<any[]> };
+      auditEvent?: { findMany: (args: any) => Promise<any[]> };
+      $disconnect?: () => Promise<void>;
+    };
+    adapter?: MockBlockchainAdapter;
+    mode?: string;
+  } = {}
+): Promise<void> {
+  const mode = (deps.mode ?? process.env.BLOCKCHAIN_MODE ?? '').trim();
+  if (mode !== 'mock') {
+    return;
+  }
+  const adapter = deps.adapter ?? initializeBlockchainAdapter();
+  if (!(adapter instanceof MockBlockchainAdapter)) {
+    return;
+  }
+  const ownPrisma = !deps.db;
+  const db = deps.db ?? new PrismaClient();
+  try {
+    const demoAssets = await db.asset.findMany({
+      where: { status: { in: ['DEMO', 'CONFIRMED'] } },
+      include: { owner: { select: { walletAddress: true } } }
+    });
+    const knownAssetIds = new Set<string>();
+    for (const asset of demoAssets) {
+      if (asset.fileHash && asset.nftTokenId) {
+        adapter.seedMintedToken(
+          asset.id,
+          asset.owner?.walletAddress || '',
+          asset.fileHash,
+          asset.nftTokenId
+        );
+        knownAssetIds.add(asset.id);
+      }
+    }
+
+    if (db.auditEvent?.findMany) {
+      const replayEvents = await db.auditEvent.findMany({
+        where: {
+          action: { in: ['PERMISSION_GRANTED', 'PERMISSION_REVOKED', 'IDENTITY_REGISTERED'] }
+        },
+        orderBy: { timestamp: 'asc' }
+      });
+
+      for (const ev of replayEvents) {
+        let parsed: any = null;
+        if (typeof ev.details === 'string' && ev.details.trim().length > 0) {
+          try {
+            parsed = JSON.parse(ev.details);
+          } catch {
+            parsed = null;
+          }
+        }
+
+        const resolvedAssetId =
+          (typeof ev.assetId === 'string' && ev.assetId.trim()) ||
+          (typeof parsed?.assetId === 'string' && parsed.assetId.trim()) ||
+          null;
+
+        if (ev.action === 'IDENTITY_REGISTERED' && typeof parsed?.walletAddress === 'string') {
+          adapter.seedRegisteredIdentity(parsed.walletAddress);
+        } else if (
+          ev.action === 'PERMISSION_GRANTED' &&
+          resolvedAssetId &&
+          knownAssetIds.has(resolvedAssetId) &&
+          typeof parsed?.granteeWallet === 'string'
+        ) {
+          adapter.seedGrantedPermission(resolvedAssetId, parsed.granteeWallet);
+          if (parsed?.method === 'EIP712_PERMIT' && parsed?.nonce !== undefined && parsed?.nonce !== null) {
+            try {
+              adapter.seedTokenNonce(resolvedAssetId, BigInt(String(parsed.nonce)) + 1n);
+            } catch {}
+          }
+        } else if (
+          ev.action === 'PERMISSION_REVOKED' &&
+          resolvedAssetId &&
+          knownAssetIds.has(resolvedAssetId) &&
+          typeof parsed?.revokedWallet === 'string'
+        ) {
+          adapter.seedRevokedPermission(resolvedAssetId, parsed.revokedWallet);
+          if (parsed?.method === 'EIP712_PERMIT' && parsed?.nonce !== undefined && parsed?.nonce !== null) {
+            try {
+              adapter.seedTokenNonce(resolvedAssetId, BigInt(String(parsed.nonce)) + 1n);
+            } catch {}
+          }
+        }
+      }
+    }
+  } finally {
+    if (ownPrisma && typeof db.$disconnect === 'function') {
+      await db.$disconnect();
+    }
+  }
+}
+
 const HOST = '0.0.0.0';
 
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(Number(PORT), HOST, () => {
-    console.log(`TrueVault Backend running on http://${HOST}:${PORT}`);
-  });
+  verifyBlockchainStartup()
+    .then(async () => {
+      await rehydrateRevokedTokensOnStartup().catch(err => {
+        console.warn('[Auth Rehydration] Unable to rehydrate revoked tokens on startup:', err.message);
+      });
+      await rehydrateMockAssetsOnStartup().catch(err => {
+        console.warn('[Mock Rehydration] Unable to rehydrate DEMO assets on startup:', err.message);
+      });
+      app.listen(Number(PORT), HOST, () => {
+        console.log(`TrueVault Backend running on http://${HOST}:${PORT}`);
+        // Non-blocking safe reconciliation of stale pending assets
+        reconcilePendingAssets().catch(err => {
+          console.warn('[Startup Reconciliation] Background reconciliation error:', err.message);
+        });
+        // Non-blocking warm-up of persistent permission event cursors in real blockchain mode
+        warmPermissionCursorsOnStartup().catch(err => {
+          console.warn('[Permission Cursor Warmup] Background warmup error:', err.message);
+        });
+      });
+    })
+    .catch((err: any) => {
+      console.error('FATAL: Blockchain startup network verification failed:', err?.message || 'Unknown error');
+      process.exit(1);
+    });
 }
 
 export { validateStartupConfig };

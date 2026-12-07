@@ -10,13 +10,37 @@ export default function Dashboard() {
   const [assets, setAssets] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [networkState, setNetworkState] = useState<'LOADING' | 'MOCK' | 'AVAILABLE' | 'UNAVAILABLE'>('LOADING');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   useEffect(() => {
-    assetService.getAssets().then(data => {
-      setAssets(data); setLoading(false);
-    }).catch(() => { setError('Failed to fetch assets'); setLoading(false); });
+    let mounted = true;
+    Promise.all([
+      assetService.getAssets(),
+      assetService.getHealth().catch(() => null)
+    ])
+      .then(([data, health]) => {
+        if (!mounted) return;
+        setAssets(Array.isArray(data) ? data : []);
+        const bc = String(health?.blockchain || '').toUpperCase();
+        if (bc === 'MOCK') {
+          setNetworkState('MOCK');
+        } else if (bc === 'AVAILABLE') {
+          setNetworkState('AVAILABLE');
+        } else {
+          setNetworkState('UNAVAILABLE');
+        }
+      })
+      .catch((err: any) => {
+        if (!mounted) return;
+        setError(err?.response?.data?.error || err?.message || 'Failed to fetch assets');
+        setNetworkState('UNAVAILABLE');
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => { mounted = false; };
   }, []);
 
   const ownedCount = assets.filter(a => a.accessStatus === 'OWNER').length;
@@ -56,7 +80,25 @@ export default function Dashboard() {
           </div>
           <div className="bg-[#F7F8FA] p-3 rounded-xl border border-border-light">
             <span className="text-text-muted uppercase tracking-wider block mb-0.5 text-[10px] font-bold">Blockchain</span>
-            <span className="text-emerald-600 font-semibold">Live Network</span>
+            <span
+              className={`font-semibold ${
+                networkState === 'AVAILABLE'
+                  ? 'text-emerald-600'
+                  : networkState === 'MOCK'
+                  ? 'text-amber-600'
+                  : networkState === 'LOADING'
+                  ? 'text-text-secondary'
+                  : 'text-red-600'
+              }`}
+            >
+              {networkState === 'AVAILABLE'
+                ? 'Sepolia Live'
+                : networkState === 'MOCK'
+                ? 'Mock Mode (Local)'
+                : networkState === 'LOADING'
+                ? 'Checking...'
+                : 'Unavailable'}
+            </span>
           </div>
         </div>
       </div>
@@ -89,17 +131,19 @@ export default function Dashboard() {
           <h3 className="text-lg font-bold text-text-primary">Secure Asset Vault</h3>
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <input type="text" placeholder="Search assets..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
                 className="input-light pl-9 pr-4 py-2 text-sm w-full sm:w-56" />
             </div>
             <div className="relative">
-              <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+              <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
               <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
                 className="input-light pl-9 pr-8 py-2 text-sm appearance-none w-full sm:w-auto">
                 <option value="ALL">All Status</option>
                 <option value="CONFIRMED">Confirmed</option>
+                <option value="DEMO">Demo</option>
                 <option value="PENDING">Pending</option>
+                <option value="FAILED">Failed</option>
               </select>
             </div>
           </div>
@@ -136,14 +180,25 @@ export default function Dashboard() {
                   <tr key={asset.id} className="hover:bg-[#F7F8FA] transition-colors">
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="text-sm font-semibold text-text-primary">{asset.name}</div>
-                      <div className="text-xs text-text-muted font-mono mt-0.5">{asset.fileHash.substring(0, 16)}...</div>
+                      <div className="text-xs text-text-muted font-mono mt-0.5">{asset.fileHash ? `${asset.fileHash.substring(0, 16)}...` : 'Pending hash'}</div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-text-secondary capitalize">{asset.type}</td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <StatusBadge status={asset.accessStatus === 'OWNER' ? 'success' : 'info'} text={asset.accessStatus} />
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <StatusBadge status={asset.blockchainStatus === 'CONFIRMED' ? 'success' : 'warning'} text={asset.blockchainStatus} />
+                      <StatusBadge
+                        status={
+                          asset.blockchainStatus === 'CONFIRMED'
+                            ? 'success'
+                            : asset.blockchainStatus === 'FAILED'
+                            ? 'danger'
+                            : asset.blockchainStatus === 'DEMO'
+                            ? 'info'
+                            : 'warning'
+                        }
+                        text={asset.blockchainStatus}
+                      />
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right">
                       <Link to={`/asset/${asset.id}`} className="text-sm font-semibold text-primary hover:text-primary-dark transition-colors px-3 py-1.5 rounded-lg bg-primary/8 hover:bg-primary/15">

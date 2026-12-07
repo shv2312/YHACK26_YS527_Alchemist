@@ -10,6 +10,47 @@ export interface AuthRequest extends Request {
   };
 }
 
+// Process-local revoked JWT cache (token -> expiration timestamp in ms) for stateless single-instance logout invalidation
+const revokedTokens = new Map<string, number>();
+
+const revokeCleanupInterval = setInterval(() => {
+  const now = Date.now();
+  for (const [tok, expiresAt] of revokedTokens.entries()) {
+    if (expiresAt <= now) {
+      revokedTokens.delete(tok);
+    }
+  }
+}, 60 * 1000);
+
+if (revokeCleanupInterval.unref) {
+  revokeCleanupInterval.unref();
+}
+
+export function revokeToken(tokenOrJti: string, expSeconds?: number): void {
+  if (!tokenOrJti || typeof tokenOrJti !== 'string') return;
+  const fallbackMs = Date.now() + 24 * 60 * 60 * 1000;
+  const expiresAtMs =
+    typeof expSeconds === 'number' && Number.isFinite(expSeconds) && expSeconds > 0
+      ? expSeconds * 1000
+      : fallbackMs;
+  revokedTokens.set(tokenOrJti.trim(), expiresAtMs);
+}
+
+export function isTokenRevoked(token: string, jti?: string): boolean {
+  const keys = [jti, token].filter((k): k is string => typeof k === 'string' && k.trim().length > 0);
+  for (const rawKey of keys) {
+    const key = rawKey.trim();
+    const expiresAt = revokedTokens.get(key);
+    if (expiresAt === undefined) continue;
+    if (expiresAt <= Date.now()) {
+      revokedTokens.delete(key);
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
   const isProduction = process.env.NODE_ENV === 'production';
@@ -42,6 +83,9 @@ export const authenticateToken = (req: AuthRequest, res: Response, next: NextFun
 
   jwt.verify(token, getJwtSecret(), (err: any, user: any) => {
     if (err) return res.status(403).json({ error: 'Forbidden' });
+    if (isTokenRevoked(token, user?.jti)) {
+      return res.status(401).json({ error: 'Session has been logged out' });
+    }
     req.user = user;
     next();
   });
@@ -55,3 +99,54 @@ export const requireRole = (roles: string[]) => {
     next();
   };
 };
+
+/**
+ * Rehydrates unexpired revoked JWT IDs (`jti`) from persisted LOGOUT audit events on startup
+ * so logged-out sessions remain rejected across server restarts.
+ */
+export async function rehydrateRevokedTokensOnStartup(
+  deps: {
+    db?: {
+      auditEvent: { findMany: (args: any) => Promise<any[]> };
+      $disconnect?: () => Promise<void>;
+    };
+    nowMs?: number;
+  } = {}
+): Promise<number> {
+  const ownPrisma = !deps.db;
+  const db = deps.db ?? new PrismaClient();
+  const nowMs = deps.nowMs ?? Date.now();
+  let restored = 0;
+
+  try {
+    const logoutEvents = await db.auditEvent.findMany({
+      where: {
+        action: 'LOGOUT',
+        details: { contains: '"jti"' }
+      },
+      orderBy: { timestamp: 'desc' },
+      take: 2000
+    });
+
+    for (const ev of Array.isArray(logoutEvents) ? logoutEvents : []) {
+      if (typeof ev.details !== 'string' || !ev.details.trim()) continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(ev.details);
+      } catch {
+        continue;
+      }
+      const jti = typeof parsed?.jti === 'string' ? parsed.jti.trim() : '';
+      const exp = typeof parsed?.exp === 'number' && Number.isFinite(parsed.exp) ? parsed.exp : undefined;
+      if (!jti) continue;
+      if (exp !== undefined && exp * 1000 <= nowMs) continue;
+      revokeToken(jti, exp);
+      restored += 1;
+    }
+    return restored;
+  } finally {
+    if (ownPrisma && typeof db.$disconnect === 'function') {
+      await db.$disconnect();
+    }
+  }
+}

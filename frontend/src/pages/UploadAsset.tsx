@@ -10,7 +10,8 @@ export default function UploadAsset() {
   const [name, setName] = useState('');
   const [type, setType] = useState('document');
   const [uploadState, setUploadState] = useState(0);
-  const [hash, setHash] = useState('');
+  const [fileHash, setFileHash] = useState('');
+  const [tokenId, setTokenId] = useState('');
   const [error, setError] = useState('');
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -26,37 +27,41 @@ export default function UploadAsset() {
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
     if (!file) { setError('Please select a file.'); return; }
-    if (!name) { setError('Asset name is required.'); return; }
+    if (!name.trim()) { setError('Asset name is required.'); return; }
     
-    setUploadState(1); // Uploading & Hashing
+    setUploadState(1); // Server pipeline in progress (hash -> encrypt -> mint -> confirm)
     try {
       const formData = new FormData();
       formData.append('file', file);
-      formData.append('name', name);
+      formData.append('name', name.trim());
       formData.append('type', type);
-      
-      setUploadState(3); // Minting (Skipping 2 to keep UI states moving)
       
       const response = await assetService.uploadAsset(formData);
       
       if (response && response.asset) {
-        setUploadState(4); // Confirmed
-        if (response.asset.nftTokenId) {
-          setHash(response.asset.nftTokenId);
-        }
-        setUploadState(5); // Success
+        setFileHash(response.asset.fileHash || '');
+        setTokenId(response.asset.nftTokenId || '');
+        setUploadState(5); // Confirmed & Completed
         setTimeout(() => navigate('/dashboard'), 2500);
+      } else {
+        throw new Error('Invalid response received from upload service.');
       }
     } catch (err: any) {
-      setError(err.message || 'Upload failed');
+      const backendErr = err?.response?.data?.error;
+      const backendDetails = err?.response?.data?.details;
+      const message = backendErr
+        ? (backendDetails ? `${backendErr}: ${backendDetails}` : backendErr)
+        : err?.message || 'Upload failed';
+      setError(message);
       setUploadState(0);
     }
   };
 
-  const getStepStatus = (step: number) => {
-    if (uploadState > step) return { color: 'text-emerald-600', label: 'Completed' };
-    if (uploadState === step) return { color: 'text-primary animate-pulse', label: 'Processing...' };
+  const getStepStatus = (_step: number) => {
+    if (uploadState >= 5) return { color: 'text-emerald-600', label: 'Completed' };
+    if (uploadState === 1) return { color: 'text-primary animate-pulse', label: 'Processing...' };
     return { color: 'text-gray-300', label: 'Waiting' };
   };
 
@@ -70,12 +75,23 @@ export default function UploadAsset() {
           </div>
 
           {uploadState === 5 ? (
-            <div className="text-center py-14">
-              <CheckCircle className="w-20 h-20 text-emerald-500 mx-auto mb-5" />
-              <h3 className="text-2xl font-bold text-text-primary mb-2">Asset Secured</h3>
-              <p className="text-text-secondary max-w-sm mx-auto">Ownership proof recorded on the blockchain.</p>
-              <div className="mt-5 inline-block bg-[#F4F6F8] border border-border-light px-4 py-2 rounded-xl font-mono text-sm text-text-secondary break-all max-w-full">{hash}</div>
-              <p className="text-sm text-primary mt-6 animate-pulse">Redirecting to vault...</p>
+            <div className="text-center py-14 space-y-4">
+              <CheckCircle className="w-20 h-20 text-emerald-500 mx-auto mb-3" />
+              <h3 className="text-2xl font-bold text-text-primary">Asset Secured</h3>
+              <p className="text-text-secondary max-w-sm mx-auto">File encrypted, SHA-256 recorded, and ownership proof registered.</p>
+              {fileHash && (
+                <div className="max-w-lg mx-auto bg-[#F4F6F8] p-3.5 rounded-xl border border-border-light text-left">
+                  <p className="text-[11px] text-primary uppercase font-bold mb-1">SHA-256 Hash</p>
+                  <code className="text-xs text-text-secondary break-all font-mono">{fileHash}</code>
+                </div>
+              )}
+              {tokenId && (
+                <div className="max-w-lg mx-auto bg-[#F4F6F8] p-3.5 rounded-xl border border-border-light text-left">
+                  <p className="text-[11px] text-text-muted uppercase font-bold mb-1">NFT Token ID</p>
+                  <code className="text-xs text-text-secondary break-all font-mono">#{tokenId}</code>
+                </div>
+              )}
+              <p className="text-sm text-primary pt-2 animate-pulse">Redirecting to vault...</p>
             </div>
           ) : (
             <form onSubmit={handleUpload} className="space-y-6">
@@ -109,10 +125,10 @@ export default function UploadAsset() {
                 )}
               </div>
 
-              {hash && (
+              {fileHash && (
                 <div className="bg-[#F4F6F8] p-4 rounded-xl border border-border-light">
                   <p className="text-xs text-primary uppercase font-bold mb-1.5 flex items-center"><Database className="w-3.5 h-3.5 mr-1.5" /> SHA-256 Hash</p>
-                  <code className="text-sm text-text-secondary break-all font-mono">{hash}</code>
+                  <code className="text-sm text-text-secondary break-all font-mono">{fileHash}</code>
                 </div>
               )}
 
@@ -166,7 +182,7 @@ export default function UploadAsset() {
             })}
           </div>
           <div className="mt-6 pt-4 border-t border-border-light text-center">
-            <span className="text-[10px] text-emerald-600 uppercase font-bold tracking-widest bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">Live Network</span>
+            <span className="text-[10px] text-primary uppercase font-bold tracking-widest bg-primary/8 border border-primary/20 px-3 py-1 rounded-full">Blockchain Registry</span>
           </div>
         </div>
       </div>

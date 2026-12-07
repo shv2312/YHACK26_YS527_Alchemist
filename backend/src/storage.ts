@@ -43,6 +43,30 @@ export function storeEncryptedFile(encryptedBuffer: Buffer): { filename: string;
 }
 
 /**
+ * Safely removes a stored file blob from disk during upload failure rollback.
+ * Uses resolveAssetFilePath to guarantee the target resides strictly within
+ * the approved storage directory before unlinking.
+ */
+export function removeStoredFile(storedIdentifier: string | null | undefined): boolean {
+  if (!storedIdentifier || typeof storedIdentifier !== 'string') {
+    return false;
+  }
+  const resolved = resolveAssetFilePath(storedIdentifier);
+  if (!resolved) {
+    return false;
+  }
+  try {
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+      return true;
+    }
+  } catch (err: any) {
+    console.error(`[Storage Cleanup Error] Failed to delete file ${storedIdentifier}:`, err.message);
+  }
+  return false;
+}
+
+/**
  * Helper to determine if a candidate path is strictly contained within a parent directory.
  * Uses path.relative() rather than unsafe string prefix matching to avoid directory boundary escapes.
  */

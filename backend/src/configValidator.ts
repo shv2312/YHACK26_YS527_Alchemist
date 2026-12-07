@@ -1,3 +1,15 @@
+import {
+  ETH_ADDRESS_REGEX,
+  EXPECTED_CHAIN_ID,
+  ZERO_ADDRESS,
+  normalizeAndValidatePrivateKey,
+  parseChunkSize,
+  parseDeploymentBlock,
+  parseMaxFeePerGasWei,
+  parseRelayerAddress,
+  parseTxConfirmationTimeout
+} from './blockchain/RealBlockchainAdapter';
+
 /**
  * Validates mandatory backend environment configuration on startup.
  * Throws a descriptive, sanitized fatal error if invalid configuration is detected.
@@ -45,8 +57,38 @@ export function validateStartupConfig(): void {
     const contractAddr = process.env.CONTRACT_ADDRESS;
     const privateKey = process.env.BACKEND_PRIVATE_KEY;
 
-    if (!rpcUrl || !contractAddr || !privateKey) {
+    if (!rpcUrl || !rpcUrl.trim() || !contractAddr || !contractAddr.trim() || !privateKey || !privateKey.trim()) {
       throw new Error('FATAL: BLOCKCHAIN_MODE is "real" but required variables (BLOCKCHAIN_RPC_URL, CONTRACT_ADDRESS, BACKEND_PRIVATE_KEY) are missing.');
+    }
+
+    const normalizedContract = contractAddr.trim();
+    if (!ETH_ADDRESS_REGEX.test(normalizedContract) || normalizedContract.toLowerCase() === ZERO_ADDRESS) {
+      throw new Error('FATAL: CONTRACT_ADDRESS must be a valid non-zero Ethereum address when BLOCKCHAIN_MODE is "real".');
+    }
+
+    // Validate BACKEND_PRIVATE_KEY format safely without exposing secret material
+    normalizeAndValidatePrivateKey(privateKey);
+
+    // Validate optional BACKEND_RELAYER_ADDRESS if configured
+    parseRelayerAddress(process.env.BACKEND_RELAYER_ADDRESS);
+
+    // Require explicit non-negative CONTRACT_DEPLOYMENT_BLOCK in real mode (PRE-6F-Q-02)
+    parseDeploymentBlock(process.env.CONTRACT_DEPLOYMENT_BLOCK, true);
+
+    // Validate optional operational tuning parameters if supplied
+    parseChunkSize(process.env.RPC_CHUNK_SIZE);
+    parseTxConfirmationTimeout(process.env.TX_CONFIRMATION_TIMEOUT_MS);
+    parseMaxFeePerGasWei(process.env.MAX_FEE_PER_GAS_GWEI);
+
+    // Reject explicit conflicting chain ID if configured (PRE-6F-Q-04)
+    const rawChainId = process.env.BLOCKCHAIN_CHAIN_ID;
+    if (rawChainId !== undefined && rawChainId.trim() !== '') {
+      const parsedChainId = Number(rawChainId.trim());
+      if (!Number.isInteger(parsedChainId) || parsedChainId !== EXPECTED_CHAIN_ID) {
+        throw new Error(
+          `FATAL: BLOCKCHAIN_CHAIN_ID must be Ethereum Sepolia (${EXPECTED_CHAIN_ID}) when BLOCKCHAIN_MODE is "real".`
+        );
+      }
     }
   }
 
