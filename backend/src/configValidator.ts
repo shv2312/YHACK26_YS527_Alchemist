@@ -9,6 +9,7 @@ import {
   parseRelayerAddress,
   parseTxConfirmationTimeout
 } from './blockchain/RealBlockchainAdapter';
+import { getStorageProviderMode, getSupabaseStorageConfig } from './storage';
 
 /**
  * Validates mandatory backend environment configuration on startup.
@@ -92,11 +93,40 @@ export function validateStartupConfig(): void {
     }
   }
 
-  // 5. Check Production CORS
+  // 5. Validate Storage Provider & Optional Supabase / Permission Cursor Config
+  let storageMode: 'local' | 'supabase';
+  try {
+    storageMode = getStorageProviderMode(process.env.STORAGE_PROVIDER);
+  } catch (storageErr: any) {
+    throw new Error(`FATAL: ${storageErr.message}`);
+  }
+
+  if (storageMode === 'supabase') {
+    try {
+      getSupabaseStorageConfig(process.env);
+    } catch (supabaseErr: any) {
+      throw new Error(`FATAL: ${supabaseErr.message}`);
+    }
+  }
+
+  const rawCursorStore = process.env.PERMISSION_CURSOR_STORE;
+  if (rawCursorStore !== undefined && rawCursorStore.trim() !== '') {
+    const normalizedCursorStore = rawCursorStore.trim().toLowerCase();
+    if (normalizedCursorStore !== 'file' && normalizedCursorStore !== 'postgres') {
+      throw new Error(
+        `FATAL: Invalid PERMISSION_CURSOR_STORE "${rawCursorStore}": must be "file" or "postgres".`
+      );
+    }
+  }
+
+  // 6. Check Production CORS & Prisma Direct Migration URL
   if (isProduction) {
     const corsOrigin = process.env.CORS_ORIGIN;
     if (!corsOrigin || corsOrigin.trim().length === 0) {
       console.warn('[SECURITY WARNING] CORS_ORIGIN is not configured in production. Rejecting cross-origin requests (fail-closed).');
+    }
+    if (!process.env.DIRECT_URL || process.env.DIRECT_URL.trim().length === 0) {
+      console.warn('[CONFIG WARNING] DIRECT_URL is not set. Prisma migrations against Supabase Pooler require DIRECT_URL.');
     }
   }
 }

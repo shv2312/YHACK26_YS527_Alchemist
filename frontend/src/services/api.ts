@@ -1,5 +1,7 @@
 import axios from 'axios';
 
+export const AUTH_REQUEST_TIMEOUT_MS = 60000;
+
 export const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
 });
@@ -24,8 +26,8 @@ api.interceptors.request.use((config) => {
 export const authService = {
   login: async (username: string, password?: string) => {
     try {
-      // Use real backend endpoint with a timeout bound
-      const res = await api.post('/auth/login', { username, password }, { timeout: 8000 });
+      // Allow enough time for free-tier backend cold starts (e.g. Render Free wake-up)
+      const res = await api.post('/auth/login', { username, password }, { timeout: AUTH_REQUEST_TIMEOUT_MS });
       
       // Store JWT token on success and clear any leftover demo-mode flag
       if (res.data && res.data.token) {
@@ -40,6 +42,12 @@ export const authService = {
         err.response = e.response;
         throw err;
       }
+      if (e.code === 'ECONNABORTED' || String(e.message || '').toLowerCase().includes('timeout')) {
+        const timeoutErr: any = new Error('Backend server is waking up or timed out. Please try again in a few seconds.');
+        timeoutErr.code = e.code;
+        timeoutErr.request = e.request;
+        throw timeoutErr;
+      }
       if (e.request) {
         const netErr: any = new Error('Network error during login');
         netErr.request = e.request;
@@ -51,7 +59,7 @@ export const authService = {
   
   logout: async () => {
     try {
-      await api.post('/auth/logout');
+      await api.post('/auth/logout', undefined, { timeout: AUTH_REQUEST_TIMEOUT_MS });
     } catch {
       console.warn('Logout API failed, proceeding with local logout');
     } finally {
@@ -62,10 +70,15 @@ export const authService = {
 
   getCurrentUser: async () => {
     try {
-      const res = await api.get('/auth/me', { timeout: 8000 });
+      const res = await api.get('/auth/me', { timeout: AUTH_REQUEST_TIMEOUT_MS });
       return res.data;
-    } catch (e) {
-      localStorage.removeItem('truevault_token');
+    } catch (e: any) {
+      const status = e?.response?.status;
+      // Only clear stored session token when the server explicitly rejects auth (401/403).
+      // Temporary network failures or cold-start timeouts preserve the existing token.
+      if (status === 401 || status === 403) {
+        localStorage.removeItem('truevault_token');
+      }
       throw e;
     }
   }

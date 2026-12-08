@@ -1,0 +1,11 @@
+{
+  "status": "DEPLOYED",
+  "network": "sepolia",
+  "chainId": 11155111,
+  "contractName": "TrueVaultAsset",
+  "contractAddress": "0x47F583021Ed9146b0cE6D71E842ab5B4E77A5ad5",
+  "deploymentTxHash": "0xdc23aadef0695d42ad4c6fb4d0c1c0d1e8c43702996a54ccfd70832a6a6ed18f",
+  "blockNumber": 12250856,
+  "deployerAddress": "0x31A5a80f7cD0206aac6F8681aC1619De9DCb678c",
+  "deployedAt": "2026-12-01T14:44:25.973Z"
+}

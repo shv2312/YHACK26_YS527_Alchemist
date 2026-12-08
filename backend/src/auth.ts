@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
+import { withTimeout } from './timeout';
+
+export const DEFAULT_AUTH_REHYDRATION_TIMEOUT_MS = 8_000;
 
 export interface AuthRequest extends Request {
   user?: {
@@ -103,6 +106,7 @@ export const requireRole = (roles: string[]) => {
 /**
  * Rehydrates unexpired revoked JWT IDs (`jti`) from persisted LOGOUT audit events on startup
  * so logged-out sessions remain rejected across server restarts.
+ * Enforces a bounded startup timeout and tears down owned database clients promptly on timeout.
  */
 export async function rehydrateRevokedTokensOnStartup(
   deps: {
@@ -110,23 +114,55 @@ export async function rehydrateRevokedTokensOnStartup(
       auditEvent: { findMany: (args: any) => Promise<any[]> };
       $disconnect?: () => Promise<void>;
     };
+    dbFactory?: () => {
+      auditEvent: { findMany: (args: any) => Promise<any[]> };
+      $disconnect?: () => Promise<void>;
+    };
     nowMs?: number;
+    timeoutMs?: number;
   } = {}
 ): Promise<number> {
   const ownPrisma = !deps.db;
-  const db = deps.db ?? new PrismaClient();
+  const db = deps.db ?? (deps.dbFactory ? deps.dbFactory() : new PrismaClient());
   const nowMs = deps.nowMs ?? Date.now();
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_AUTH_REHYDRATION_TIMEOUT_MS;
   let restored = 0;
+  let disconnectPromise: Promise<void> | null = null;
+
+  const triggerOwnedDisconnect = (): Promise<void> => {
+    if (!ownPrisma || typeof db.$disconnect !== 'function') {
+      return Promise.resolve();
+    }
+    if (!disconnectPromise) {
+      disconnectPromise = Promise.race([
+        Promise.resolve(db.$disconnect()).catch(() => undefined),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          if (typeof timer.unref === 'function') {
+            timer.unref();
+          }
+        })
+      ]);
+    }
+    return disconnectPromise;
+  };
 
   try {
-    const logoutEvents = await db.auditEvent.findMany({
-      where: {
-        action: 'LOGOUT',
-        details: { contains: '"jti"' }
-      },
-      orderBy: { timestamp: 'desc' },
-      take: 2000
-    });
+    const logoutEvents = await withTimeout(
+      db.auditEvent.findMany({
+        where: {
+          action: 'LOGOUT',
+          details: { contains: '"jti"' }
+        },
+        orderBy: { timestamp: 'desc' },
+        take: 2000
+      }),
+      timeoutMs,
+      'Database revoked-token rehydration',
+      () => {
+        void triggerOwnedDisconnect();
+      }
+    );
 
     for (const ev of Array.isArray(logoutEvents) ? logoutEvents : []) {
       if (typeof ev.details !== 'string' || !ev.details.trim()) continue;
@@ -145,8 +181,6 @@ export async function rehydrateRevokedTokensOnStartup(
     }
     return restored;
   } finally {
-    if (ownPrisma && typeof db.$disconnect === 'function') {
-      await db.$disconnect();
-    }
+    await triggerOwnedDisconnect();
   }
 }

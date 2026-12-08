@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { ethers } from 'ethers';
+import { PrismaClient } from '@prisma/client';
 import { IBlockchainAdapter, IdentityRegistrationResult, PermissionPermitPayload } from '../blockchainAdapter';
-import { getStorageDir } from '../storage';
+import { getStorageDir, getStorageProviderMode } from '../storage';
 
 export const EXPECTED_CHAIN_ID = 11155111;
 export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -50,6 +51,24 @@ export const TRUEVAULT_CONTRACT_INTERFACE = new ethers.Interface(TRUEVAULT_CONTR
 export const DEFAULT_TX_CONFIRMATION_TIMEOUT_MS = 120_000;
 export const MIN_TX_CONFIRMATION_TIMEOUT_MS = 5_000;
 export const MAX_TX_CONFIRMATION_TIMEOUT_MS = 600_000;
+export const DEFAULT_RPC_HTTP_TIMEOUT_MS = 9_000;
+
+/**
+ * Builds an ethers v6 JsonRpcProvider configured with an explicit bounded FetchRequest HTTP timeout
+ * (default 9000ms instead of ethers' 300000ms default) so stalled RPCs fail promptly.
+ */
+export function createJsonRpcProvider(
+  rpcUrl: string,
+  httpTimeoutMs: number = DEFAULT_RPC_HTTP_TIMEOUT_MS
+): ethers.JsonRpcProvider {
+  const normalizedUrl = String(rpcUrl || '').trim();
+  if (/^https?:\/\//i.test(normalizedUrl)) {
+    const fetchRequest = new ethers.FetchRequest(normalizedUrl);
+    fetchRequest.timeout = httpTimeoutMs;
+    return new ethers.JsonRpcProvider(fetchRequest);
+  }
+  return new ethers.JsonRpcProvider(normalizedUrl);
+}
 
 export interface PermissionEventData {
   type: 'GRANT' | 'REVOKE';
@@ -70,8 +89,8 @@ export interface PermissionSyncCursor {
 }
 
 export interface PermissionCursorStore {
-  load(key: string): PermissionSyncCursor | null;
-  save(key: string, cursor: PermissionSyncCursor): void;
+  load(key: string): PermissionSyncCursor | null | Promise<PermissionSyncCursor | null>;
+  save(key: string, cursor: PermissionSyncCursor): void | Promise<void>;
 }
 
 export class InMemoryPermissionCursorStore implements PermissionCursorStore {
@@ -127,6 +146,102 @@ export class FilePermissionCursorStore implements PermissionCursorStore {
     fs.writeFileSync(tmpPath, JSON.stringify(cursor), 'utf8');
     fs.renameSync(tmpPath, target);
   }
+}
+
+export interface PermissionCursorDbDelegate {
+  permissionCursor: {
+    findUnique: (args: any) => Promise<any>;
+    upsert: (args: any) => Promise<any>;
+  };
+}
+
+/**
+ * Durable PostgreSQL-backed permission sync cursor store (for ephemeral container environments like Render Free).
+ */
+export class PostgresPermissionCursorStore implements PermissionCursorStore {
+  private prismaClient: any = null;
+  private readonly dbDelegate?: PermissionCursorDbDelegate;
+
+  constructor(dbDelegate?: PermissionCursorDbDelegate) {
+    this.dbDelegate = dbDelegate;
+  }
+
+  private getDb(): PermissionCursorDbDelegate {
+    if (this.dbDelegate) {
+      return this.dbDelegate;
+    }
+    if (!this.prismaClient) {
+      this.prismaClient = new PrismaClient();
+    }
+    return this.prismaClient;
+  }
+
+  async load(key: string): Promise<PermissionSyncCursor | null> {
+    try {
+      const row = await this.getDb().permissionCursor.findUnique({ where: { key } });
+      if (!row) {
+        return null;
+      }
+      const parsedEvents = typeof row.eventsJson === 'string' ? JSON.parse(row.eventsJson) : row.eventsJson;
+      const candidate = {
+        version: 1,
+        chainId: row.chainId,
+        contractAddress: row.contractAddress,
+        tokenId: row.tokenId,
+        syncedFromBlock: row.syncedFromBlock,
+        lastSyncedBlock: row.lastSyncedBlock,
+        events: parsedEvents
+      };
+      if (!isValidPermissionSyncCursor(candidate)) {
+        return null;
+      }
+      return candidate;
+    } catch (err: any) {
+      console.warn('[PermissionCursorStore] Failed to load PostgreSQL cursor:', sanitizeBlockchainError(err));
+      return null;
+    }
+  }
+
+  async save(key: string, cursor: PermissionSyncCursor): Promise<void> {
+    if (!isValidPermissionSyncCursor(cursor)) {
+      throw new Error('Refusing to persist invalid permission sync cursor.');
+    }
+    const serializedEvents = JSON.stringify(cursor.events);
+    await this.getDb().permissionCursor.upsert({
+      where: { key },
+      update: {
+        chainId: cursor.chainId,
+        contractAddress: cursor.contractAddress,
+        tokenId: cursor.tokenId,
+        syncedFromBlock: cursor.syncedFromBlock,
+        lastSyncedBlock: cursor.lastSyncedBlock,
+        eventsJson: serializedEvents
+      },
+      create: {
+        key,
+        chainId: cursor.chainId,
+        contractAddress: cursor.contractAddress,
+        tokenId: cursor.tokenId,
+        syncedFromBlock: cursor.syncedFromBlock,
+        lastSyncedBlock: cursor.lastSyncedBlock,
+        eventsJson: serializedEvents
+      }
+    });
+  }
+}
+
+export function resolveDefaultPermissionCursorStore(): PermissionCursorStore {
+  const configured = (process.env.PERMISSION_CURSOR_STORE || '').trim().toLowerCase();
+  if (configured === 'postgres') {
+    return new PostgresPermissionCursorStore();
+  }
+  if (configured === 'file') {
+    return new FilePermissionCursorStore(path.join(getStorageDir(), '.permission-cursors'));
+  }
+  if (getStorageProviderMode() === 'supabase') {
+    return new PostgresPermissionCursorStore();
+  }
+  return new FilePermissionCursorStore(path.join(getStorageDir(), '.permission-cursors'));
 }
 
 export function isValidPermissionSyncCursor(value: any): value is PermissionSyncCursor {
@@ -702,10 +817,9 @@ export class RealBlockchainAdapter implements IBlockchainAdapter {
       retryBaseDelayMs?: number;
     }
   ) {
-    this.provider = deps?.provider || new ethers.JsonRpcProvider(rpcUrl);
+    this.provider = deps?.provider || createJsonRpcProvider(rpcUrl);
     this.configuredContractAddress = contractAddress;
-    this.cursorStore =
-      deps?.cursorStore || new FilePermissionCursorStore(path.join(getStorageDir(), '.permission-cursors'));
+    this.cursorStore = deps?.cursorStore || resolveDefaultPermissionCursorStore();
     this.sleepFn = deps?.sleep || ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.reorgSafetyBlocks = deps?.reorgSafetyBlocks ?? DEFAULT_PERMISSION_REORG_LOOKBACK_BLOCKS;
     this.maxLogRetries = deps?.maxLogRetries ?? DEFAULT_RPC_LOG_RETRY_ATTEMPTS;
@@ -1212,7 +1326,7 @@ export class RealBlockchainAdapter implements IBlockchainAdapter {
           ? await (this.contract as any).getAddress()
           : this.configuredContractAddress;
       const cursorKey = `${EXPECTED_CHAIN_ID}_${resolvedContractAddr.toLowerCase()}_${tokenIdStr}`;
-      const persisted = this.cursorStore.load(cursorKey);
+      const persisted = await this.cursorStore.load(cursorKey);
 
       const hasUsableCursor = Boolean(
         persisted &&
@@ -1277,7 +1391,7 @@ export class RealBlockchainAdapter implements IBlockchainAdapter {
       const sortedCanonicalEvents = sortAndValidatePermissionEvents(unifiedEvents);
       const activePermissions = replayPermissionEvents(sortedCanonicalEvents);
 
-      this.cursorStore.save(cursorKey, {
+      await this.cursorStore.save(cursorKey, {
         version: 1,
         chainId: EXPECTED_CHAIN_ID,
         contractAddress: resolvedContractAddr,

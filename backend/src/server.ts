@@ -4,9 +4,83 @@ import cors, { CorsOptions } from 'cors';
 import router from './routes';
 import { PrismaClient } from '@prisma/client';
 import { validateStartupConfig } from './configValidator';
-import { rehydrateRevokedTokensOnStartup } from './auth';
+import { DEFAULT_AUTH_REHYDRATION_TIMEOUT_MS, rehydrateRevokedTokensOnStartup } from './auth';
 import { blockchainAdapter, initializeBlockchainAdapter, IBlockchainAdapter, MockBlockchainAdapter } from './blockchainAdapter';
 import { reconcilePendingAssets, warmPermissionCursorsOnStartup } from './reconciliation';
+import { withTimeout, sanitizeStartupError } from './timeout';
+
+export const DEFAULT_BLOCKCHAIN_STARTUP_TIMEOUT_MS = 10_000;
+
+export type StartupLifecycleStatus = 'initializing' | 'ready' | 'failed';
+export type StartupFailureStage = 'blockchain' | 'database' | 'rehydration';
+
+export interface StartupReadinessState {
+  status: StartupLifecycleStatus;
+  blockchainReady: boolean;
+  databaseReady: boolean;
+  failedStep: StartupFailureStage | null;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+const startupReadinessState: StartupReadinessState =
+  process.env.NODE_ENV === 'test'
+    ? {
+        status: 'ready',
+        blockchainReady: true,
+        databaseReady: true,
+        failedStep: null,
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString()
+      }
+    : {
+        status: 'initializing',
+        blockchainReady: false,
+        databaseReady: false,
+        failedStep: null,
+        startedAt: new Date().toISOString(),
+        completedAt: null
+      };
+
+export function getStartupReadinessState(): StartupReadinessState {
+  return { ...startupReadinessState };
+}
+
+export function setStartupReadinessStateForTest(partial: Partial<StartupReadinessState>): void {
+  Object.assign(startupReadinessState, partial);
+}
+
+/**
+ * Enforces fail-closed startup readiness: returns HTTP 503 for all API routes and
+ * startup health probes until blockchain verification and revoked-token rehydration succeed.
+ */
+export function createStartupReadinessMiddleware(
+  getState: () => StartupReadinessState = getStartupReadinessState
+): express.RequestHandler {
+  return (req, res, next) => {
+    const state = getState();
+    if (state.status === 'ready') {
+      return next();
+    }
+
+    if (req.path === '/api/health' || req.path === '/health') {
+      return res.status(503).json({
+        status: state.status,
+        timestamp: new Date().toISOString(),
+        database: state.databaseReady ? 'ok' : state.status,
+        blockchain: state.blockchainReady ? 'ok' : state.status
+      });
+    }
+
+    return res.status(503).json({
+      error:
+        state.status === 'failed'
+          ? 'Service unavailable: startup verification failed'
+          : 'Service initializing, please retry shortly',
+      status: state.status
+    });
+  };
+}
 
 // Execute early startup configuration validation
 if (process.env.NODE_ENV !== 'test') {
@@ -124,6 +198,7 @@ const corsOptions: CorsOptions = {
 };
 
 app.use(cors(corsOptions));
+app.use(createStartupReadinessMiddleware());
 app.use(express.json());
 app.use('/api', router);
 
@@ -140,20 +215,23 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 /**
  * Verifies blockchain provider chain identity, contract bytecode, and relayer readiness at startup
- * in real blockchain mode. Fails closed on unavailable or incompatible setups (PRE-6F-Q-04).
+ * in real blockchain mode. Fails closed on unavailable or incompatible setups (PRE-6F-Q-04)
+ * and enforces a bounded startup timeout so stalled RPCs do not hang process initialization.
  */
 export async function verifyBlockchainStartup(
   adapter: Pick<IBlockchainAdapter, 'verifyNetwork'> & { verifyStartupReadiness?: () => Promise<void> } = blockchainAdapter,
-  mode: string | undefined = process.env.BLOCKCHAIN_MODE
+  mode: string | undefined = process.env.BLOCKCHAIN_MODE,
+  timeoutMs: number = DEFAULT_BLOCKCHAIN_STARTUP_TIMEOUT_MS
 ): Promise<void> {
   if (mode !== 'real') {
     return;
   }
-  if (typeof adapter.verifyStartupReadiness === 'function') {
-    await adapter.verifyStartupReadiness();
-    return;
-  }
-  await adapter.verifyNetwork();
+  const verificationPromise =
+    typeof adapter.verifyStartupReadiness === 'function'
+      ? adapter.verifyStartupReadiness()
+      : adapter.verifyNetwork().then(() => undefined);
+
+  await withTimeout(verificationPromise, timeoutMs, 'Blockchain startup verification');
 }
 
 /**
@@ -261,31 +339,143 @@ export async function rehydrateMockAssetsOnStartup(
 
 const HOST = '0.0.0.0';
 
+export interface StartupInitializationDeps {
+  mode?: string;
+  adapter?: Pick<IBlockchainAdapter, 'verifyNetwork'> & { verifyStartupReadiness?: () => Promise<void> };
+  blockchainTimeoutMs?: number;
+  databaseTimeoutMs?: number;
+  verifyBlockchainFn?: () => Promise<void>;
+  rehydrateTokensFn?: (timeoutMs: number) => Promise<number>;
+  rehydrateMockAssetsFn?: () => Promise<void>;
+  onReadyBackgroundTasks?: () => void;
+  stateTarget?: StartupReadinessState;
+}
+
+export interface StartupInitializationOutcome {
+  ok: boolean;
+  state: StartupReadinessState;
+  errorMessage?: string;
+}
+
+function triggerPostStartupBackgroundTasks(): void {
+  reconcilePendingAssets().catch(err => {
+    console.warn('[Startup Reconciliation] Background reconciliation error:', sanitizeStartupError(err));
+  });
+  warmPermissionCursorsOnStartup().catch(err => {
+    console.warn('[Permission Cursor Warmup] Background warmup error:', sanitizeStartupError(err));
+  });
+}
+
+/**
+ * Executes staged, bounded blockchain and database startup verification.
+ * Transitions readiness state from 'initializing' to 'ready' only when all critical
+ * security and network checks succeed; otherwise transitions to 'failed' (fail-closed).
+ */
+export async function runStartupInitialization(
+  deps: StartupInitializationDeps = {}
+): Promise<StartupInitializationOutcome> {
+  const target = deps.stateTarget ?? startupReadinessState;
+  const mode = (deps.mode ?? process.env.BLOCKCHAIN_MODE ?? '').trim() || 'unset';
+  const blockchainTimeoutMs = deps.blockchainTimeoutMs ?? DEFAULT_BLOCKCHAIN_STARTUP_TIMEOUT_MS;
+  const databaseTimeoutMs = deps.databaseTimeoutMs ?? DEFAULT_AUTH_REHYDRATION_TIMEOUT_MS;
+
+  target.status = 'initializing';
+  target.blockchainReady = false;
+  target.databaseReady = false;
+  target.failedStep = null;
+  target.startedAt = new Date().toISOString();
+  target.completedAt = null;
+
+  console.log(`[Startup][Stage 1/3] Verifying blockchain readiness (mode=${mode}, timeout=${blockchainTimeoutMs}ms)...`);
+  try {
+    if (deps.verifyBlockchainFn) {
+      await withTimeout(deps.verifyBlockchainFn(), blockchainTimeoutMs, 'Blockchain startup verification');
+    } else {
+      await verifyBlockchainStartup(deps.adapter, mode, blockchainTimeoutMs);
+    }
+    target.blockchainReady = true;
+    console.log(`[Startup][Stage 1/3] Blockchain verification succeeded (mode=${mode}).`);
+  } catch (err: any) {
+    target.status = 'failed';
+    target.failedStep = 'blockchain';
+    target.completedAt = new Date().toISOString();
+    const safeMsg = sanitizeStartupError(err);
+    console.error(`[Startup ERROR][blockchain] ${safeMsg}`);
+    return { ok: false, state: { ...target }, errorMessage: safeMsg };
+  }
+
+  console.log(`[Startup][Stage 2/3] Rehydrating revoked tokens from database (timeout=${databaseTimeoutMs}ms)...`);
+  try {
+    const restoredCount = deps.rehydrateTokensFn
+      ? await withTimeout(deps.rehydrateTokensFn(databaseTimeoutMs), databaseTimeoutMs, 'Database revoked-token rehydration')
+      : await rehydrateRevokedTokensOnStartup({ timeoutMs: databaseTimeoutMs });
+    target.databaseReady = true;
+    console.log(`[Startup][Stage 2/3] Revoked token rehydration succeeded (restored=${restoredCount}).`);
+  } catch (err: any) {
+    target.status = 'failed';
+    target.failedStep = 'database';
+    target.completedAt = new Date().toISOString();
+    const safeMsg = sanitizeStartupError(err);
+    console.error(`[Startup ERROR][database] Revoked token rehydration failed: ${safeMsg}`);
+    return { ok: false, state: { ...target }, errorMessage: safeMsg };
+  }
+
+  if (mode === 'mock') {
+    console.log(`[Startup][Stage 3/3] Rehydrating mock blockchain state from database (timeout=${databaseTimeoutMs}ms)...`);
+    try {
+      const mockPromise = deps.rehydrateMockAssetsFn
+        ? deps.rehydrateMockAssetsFn()
+        : rehydrateMockAssetsOnStartup({ mode });
+      await withTimeout(mockPromise, databaseTimeoutMs, 'Mock asset rehydration');
+      console.log('[Startup][Stage 3/3] Mock asset rehydration succeeded.');
+    } catch (err: any) {
+      target.status = 'failed';
+      target.failedStep = 'rehydration';
+      target.completedAt = new Date().toISOString();
+      const safeMsg = sanitizeStartupError(err);
+      console.error(`[Startup ERROR][rehydration] Mock asset rehydration failed: ${safeMsg}`);
+      return { ok: false, state: { ...target }, errorMessage: safeMsg };
+    }
+  } else {
+    console.log(`[Startup][Stage 3/3] Mock asset rehydration skipped (mode=${mode}).`);
+  }
+
+  target.status = 'ready';
+  target.completedAt = new Date().toISOString();
+  console.log('[Startup] All blockchain and database startup checks succeeded; API is READY.');
+
+  if (deps.onReadyBackgroundTasks) {
+    deps.onReadyBackgroundTasks();
+  } else {
+    triggerPostStartupBackgroundTasks();
+  }
+
+  return { ok: true, state: { ...target } };
+}
+
 if (process.env.NODE_ENV !== 'test') {
-  verifyBlockchainStartup()
-    .then(async () => {
-      await rehydrateRevokedTokensOnStartup().catch(err => {
-        console.warn('[Auth Rehydration] Unable to rehydrate revoked tokens on startup:', err.message);
+  console.log(`[Startup] Binding HTTP listener on http://${HOST}:${PORT} (readiness gate returns 503 until startup checks pass)...`);
+  const server = app.listen(Number(PORT), HOST, () => {
+    console.log(`TrueVault Backend listening on http://${HOST}:${PORT}`);
+  });
+
+  runStartupInitialization().then((outcome) => {
+    if (!outcome.ok) {
+      console.error(
+        `FATAL: Startup verification failed at stage "${outcome.state.failedStep}": ${outcome.errorMessage || 'Unknown error'}`
+      );
+      const forceExitTimer = setTimeout(() => {
+        process.exit(1);
+      }, 1000);
+      if (typeof forceExitTimer.unref === 'function') {
+        forceExitTimer.unref();
+      }
+      server.close(() => {
+        clearTimeout(forceExitTimer);
+        process.exit(1);
       });
-      await rehydrateMockAssetsOnStartup().catch(err => {
-        console.warn('[Mock Rehydration] Unable to rehydrate DEMO assets on startup:', err.message);
-      });
-      app.listen(Number(PORT), HOST, () => {
-        console.log(`TrueVault Backend running on http://${HOST}:${PORT}`);
-        // Non-blocking safe reconciliation of stale pending assets
-        reconcilePendingAssets().catch(err => {
-          console.warn('[Startup Reconciliation] Background reconciliation error:', err.message);
-        });
-        // Non-blocking warm-up of persistent permission event cursors in real blockchain mode
-        warmPermissionCursorsOnStartup().catch(err => {
-          console.warn('[Permission Cursor Warmup] Background warmup error:', err.message);
-        });
-      });
-    })
-    .catch((err: any) => {
-      console.error('FATAL: Blockchain startup network verification failed:', err?.message || 'Unknown error');
-      process.exit(1);
-    });
+    }
+  });
 }
 
 export { validateStartupConfig };

@@ -13,7 +13,7 @@ import { blockchainAdapter, IBlockchainAdapter } from './blockchainAdapter';
 import { sanitizeBlockchainError, ZERO_ADDRESS } from './blockchain/RealBlockchainAdapter';
 import { encryptFile, decryptFile, generateHash } from './crypto';
 import { createRateLimiter, loginRateLimiter, uploadRateLimiter } from './rateLimiter';
-import { ensureStorageDir, storeEncryptedFile, resolveAssetFilePath, removeStoredFile } from './storage';
+import { ensureStorageReady, storeEncryptedBlob, readEncryptedBlob, removeStoredBlob } from './storage';
 import { reconcilePendingAssets, InvalidReconciliationOptionError } from './reconciliation';
 
 const router = Router();
@@ -39,7 +39,7 @@ const handleSingleUpload = (req: any, res: any, next: any) => {
     next();
   });
 };
-ensureStorageDir();
+ensureStorageReady();
 
 export interface HealthCheckResult {
   statusCode: number;
@@ -416,7 +416,7 @@ router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN'])
     }
 
     const { encrypted, iv, authTag } = encryptFile(file.buffer);
-    const { filepath: storedPath } = storeEncryptedFile(encrypted);
+    const { filepath: storedPath } = await storeEncryptedBlob(encrypted);
 
     let asset;
     try {
@@ -438,7 +438,7 @@ router.post('/assets/upload', authenticateToken, requireRole(['OWNER', 'ADMIN'])
       await logEvent('ASSET_UPLOADED', { assetId: asset.id, ownerId: req.user?.id });
     } catch (dbError: any) {
       // Rollback: delete newly written encrypted file if database record creation failed
-      removeStoredFile(storedPath);
+      await removeStoredBlob(storedPath);
       console.error('[Upload Rollback] Cleaned up orphaned file after database asset creation failure:', dbError.message);
       if (dbError?.code === 'P2002') {
         return res.status(409).json({ error: 'Duplicate document hash' });
@@ -1431,13 +1431,18 @@ router.get('/assets/:id/download', authenticateToken, async (req: AuthRequest, r
       return res.status(500).json({ error: 'File corrupted or missing metadata' });
     }
 
-    const resolvedFilePath = resolveAssetFilePath(asset.filepath);
-    if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
+    let encryptedData: Buffer | null;
+    try {
+      encryptedData = await readEncryptedBlob(asset.filepath);
+    } catch (storageErr: any) {
+      console.error('[Download Storage Error]:', storageErr?.message || 'Storage read failure');
+      return res.status(502).json({ error: 'Encrypted file storage is temporarily unavailable' });
+    }
+    if (!encryptedData) {
       return res.status(404).json({ error: 'File not found on disk' });
     }
 
     try {
-      const encryptedData = fs.readFileSync(resolvedFilePath);
       const decryptedData = decryptFile(encryptedData, asset.iv, asset.authTag);
       if (asset.fileHash && generateHash(decryptedData) !== asset.fileHash.trim().toLowerCase()) {
         await logEvent('TAMPER_DETECTED', { userId: req.user?.id, assetId });
@@ -1502,15 +1507,20 @@ export async function verifyAssetIntegrityByHash(
     return { statusCode: 200, body: { verified: false, status: asset.status } };
   }
 
-  // If encrypted storage metadata is present, verify ciphertext on disk decrypts cleanly to the same SHA-256
+  // If encrypted storage metadata is present, verify stored ciphertext decrypts cleanly to the same SHA-256
   if (asset.filepath && asset.iv && asset.authTag) {
-    const resolvedPath = resolveAssetFilePath(asset.filepath);
-    if (!resolvedPath || !fs.existsSync(resolvedPath)) {
+    let encryptedBytes: Buffer | null;
+    try {
+      encryptedBytes = await readEncryptedBlob(asset.filepath);
+    } catch (storageErr: any) {
+      console.error('[Verify Integrity] Storage read failed:', storageErr?.message || 'Storage read error');
+      return { statusCode: 200, body: { verified: false, status: 'STORAGE_UNAVAILABLE' } };
+    }
+    if (!encryptedBytes) {
       await auditFn('TAMPER_DETECTED', { assetId: asset.id, action: 'PUBLIC_VERIFY', reason: 'Missing file blob' });
       return { statusCode: 200, body: { verified: false, status: 'TAMPER_DETECTED' } };
     }
     try {
-      const encryptedBytes = fs.readFileSync(resolvedPath);
       const decryptedBytes = decryptFile(encryptedBytes, asset.iv, asset.authTag);
       if (generateHash(decryptedBytes) !== cleanHash) {
         await auditFn('TAMPER_DETECTED', { assetId: asset.id, action: 'PUBLIC_VERIFY', reason: 'Hash mismatch' });
