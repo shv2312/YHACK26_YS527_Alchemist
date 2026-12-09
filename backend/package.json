@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@prisma/client": "^5.10.0",
-    "bcrypt": "^5.1.1",
+    "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "dotenv": "^16.4.5",
     "ethers": "^6.17.0",
@@ -32,5 +32,10 @@
     "prisma": "^5.10.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
+  },
+  "overrides": {
+    "ethers": {
+      "ws": "^8.23.1"
+    }
   }
 }

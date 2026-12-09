@@ -1,14 +1,13 @@
 /**
- * TRUEVAULT PHASE 6 / BATCH 6E: HARDENED EIP-712 CLIENT-SIDE SIGNING SERVICE
+ * TRUEVAULT PHASE 2A: HARDENED EIP-712 CLIENT-SIDE SIGNING SERVICE
  *
- * Implements browser wallet interaction, fail-closed contract address resolution,
- * on-chain DOMAIN_SEPARATOR() verification, connected account verification,
- * fail-closed chain ID retrieval, and strictly dev-gated demo mode.
+ * Enforces Ethereum Sepolia (chainId 11155111), cross-validates both backendContractAddress
+ * and VITE_CONTRACT_ADDRESS, rejects zero/malformed addresses, validates live DOMAIN_SEPARATOR(),
+ * and never silently switches networks or submits wallet signature prompts on wrong chains.
  */
 
 import type { PermissionPermitPayload } from './api';
 
-// Extend Window interface for Ethereum provider
 declare global {
   interface Window {
     ethereum?: {
@@ -20,34 +19,123 @@ declare global {
   }
 }
 
+export const SEPOLIA_CHAIN_ID = 11155111;
+export const SEPOLIA_CHAIN_ID_HEX = '0xaa36a7';
+export const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 export const ETH_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 export const BYTES32_HEX_REGEX = /^0x[a-fA-F0-9]{64}$/;
+export const SIGNATURE_HEX_REGEX = /^0x[a-fA-F0-9]{130}$/;
+export const DEV_FALLBACK_CONTRACT_ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+
+export class WrongNetworkError extends Error {
+  public readonly actualChainId: number;
+  public readonly expectedChainId: number;
+
+  constructor(actualChainId: number, expectedChainId: number = SEPOLIA_CHAIN_ID) {
+    super(
+      `Wrong Ethereum network connected (chain ID ${actualChainId}). Please switch your wallet to Ethereum Sepolia (chain ID ${expectedChainId}) using the "Switch to Sepolia" button before signing.`
+    );
+    this.name = 'WrongNetworkError';
+    this.actualChainId = actualChainId;
+    this.expectedChainId = expectedChainId;
+  }
+}
 
 /**
- * Resolves the verifying contract address.
- * Fails closed in production if VITE_CONTRACT_ADDRESS is missing or malformed.
- * Restricts the Hardhat fallback address strictly to development mode.
+ * Validates that an Ethereum address is strictly 0x + 40 hex characters and not the zero address.
+ */
+export function validateNonZeroEthAddress(address: string | null | undefined, label: string): string {
+  const candidate = typeof address === 'string' ? address.trim() : '';
+  if (!candidate || !ETH_ADDRESS_REGEX.test(candidate)) {
+    throw new Error(`${label} is missing or invalid: ${candidate || '(empty)'}`);
+  }
+  if (candidate.toLowerCase() === ZERO_ADDRESS) {
+    throw new Error(`${label} cannot be the zero address (${ZERO_ADDRESS}).`);
+  }
+  return candidate;
+}
+
+export interface ContractResolutionOptions {
+  contractAddress?: string;
+  backendContractAddress?: string | null;
+  configuredContractAddress?: string;
+  isDev?: boolean;
+}
+
+/**
+ * Resolves and cross-validates the verifying contract address against both the backend-provided
+ * address and VITE_CONTRACT_ADDRESS. Rejects malformed, zero, missing, or mismatched addresses.
+ */
+export function resolveAndValidateVerifyingContract(
+  options: ContractResolutionOptions = {}
+): string {
+  const isDev = options.isDev ?? import.meta.env.DEV;
+  const rawOverride = typeof options.contractAddress === 'string' ? options.contractAddress.trim() : '';
+  const rawBackend = typeof options.backendContractAddress === 'string' ? options.backendContractAddress.trim() : '';
+  const rawConfigured =
+    typeof options.configuredContractAddress === 'string'
+      ? options.configuredContractAddress.trim()
+      : String(import.meta.env.VITE_CONTRACT_ADDRESS || '').trim();
+
+  const validatedOverride = rawOverride
+    ? validateNonZeroEthAddress(rawOverride, 'Contract address override')
+    : '';
+  const validatedBackend = rawBackend
+    ? validateNonZeroEthAddress(rawBackend, 'Backend contract address')
+    : '';
+  const validatedConfigured = rawConfigured
+    ? validateNonZeroEthAddress(rawConfigured, 'VITE_CONTRACT_ADDRESS')
+    : '';
+
+  if (validatedBackend && validatedConfigured) {
+    if (validatedBackend.toLowerCase() !== validatedConfigured.toLowerCase()) {
+      throw new Error(
+        `Contract address mismatch: VITE_CONTRACT_ADDRESS (${validatedConfigured}) disagrees with backend contract (${validatedBackend}).`
+      );
+    }
+  }
+
+  if (validatedOverride && validatedBackend) {
+    if (validatedOverride.toLowerCase() !== validatedBackend.toLowerCase()) {
+      throw new Error(
+        `Contract address mismatch: override (${validatedOverride}) disagrees with backend contract (${validatedBackend}).`
+      );
+    }
+  }
+
+  if (validatedOverride && validatedConfigured) {
+    if (validatedOverride.toLowerCase() !== validatedConfigured.toLowerCase()) {
+      throw new Error(
+        `Contract address mismatch: override (${validatedOverride}) disagrees with VITE_CONTRACT_ADDRESS (${validatedConfigured}).`
+      );
+    }
+  }
+
+  const resolved = validatedOverride || validatedConfigured || validatedBackend;
+  if (resolved) {
+    return resolved;
+  }
+
+  if (isDev) {
+    return DEV_FALLBACK_CONTRACT_ADDRESS;
+  }
+
+  throw new Error(
+    'Contract address is not configured. VITE_CONTRACT_ADDRESS environment variable is required in production.'
+  );
+}
+
+/**
+ * Resolves a single verifying contract address while enforcing non-zero validation.
  */
 export function getVerifyingContractAddress(overrideAddress?: string): string {
-  const candidate = (overrideAddress || import.meta.env.VITE_CONTRACT_ADDRESS || '').trim();
-
-  if (candidate) {
-    if (!ETH_ADDRESS_REGEX.test(candidate)) {
-      throw new Error(`Configured contract address is invalid: ${candidate}`);
-    }
-    return candidate;
-  }
-
-  // Development mode only fallback
-  if (import.meta.env.DEV) {
-    return '0x5FbDB2315678afecb367f032d93F642f64180aa3';
-  }
-
-  throw new Error('Contract address is not configured. VITE_CONTRACT_ADDRESS environment variable is required in production.');
+  return resolveAndValidateVerifyingContract({
+    contractAddress: overrideAddress
+  });
 }
 
 export const DEFAULT_CONTRACT_ADDRESS =
-  import.meta.env.VITE_CONTRACT_ADDRESS || (import.meta.env.DEV ? '0x5FbDB2315678afecb367f032d93F642f64180aa3' : '');
+  import.meta.env.VITE_CONTRACT_ADDRESS || (import.meta.env.DEV ? DEV_FALLBACK_CONTRACT_ADDRESS : '');
 
 export const EIP712_DOMAIN_NAME = 'TrueVaultAsset';
 export const EIP712_DOMAIN_VERSION = '1';
@@ -127,19 +215,18 @@ export async function connectWallet(): Promise<string> {
     if (err.code === 4001 || err.message?.includes('User rejected') || err.message?.includes('user rejected')) {
       throw new Error('Wallet connection request rejected by user.');
     }
+    if (err.code === -32002) {
+      throw new Error('A wallet connection request is already pending. Please check your wallet extension.');
+    }
     throw new Error(err.message || 'Failed to connect wallet.');
   }
 }
 
 /**
- * Gets the connected network chain ID from the wallet provider.
- * Fails closed in production if the provider is unavailable, response is malformed, or RPC fails.
+ * Gets the connected network chain ID from the wallet provider (fails closed on RPC/provider errors).
  */
 export async function getConnectedChainId(): Promise<number> {
   if (!isWalletAvailable()) {
-    if (import.meta.env.DEV) {
-      return 31337;
-    }
     throw new Error('No Ethereum wallet extension detected to verify network chain ID.');
   }
 
@@ -149,17 +236,78 @@ export async function getConnectedChainId(): Promise<number> {
       throw new Error(`Malformed chainId response from wallet: ${chainIdHex}`);
     }
     const chainId = parseInt(chainIdHex, 16);
-    if (isNaN(chainId) || chainId <= 0) {
+    if (!Number.isInteger(chainId) || chainId <= 0) {
       throw new Error(`Invalid numeric chainId parsed from ${chainIdHex}`);
     }
     return chainId;
   } catch (err: any) {
-    if (import.meta.env.DEV) {
-      console.warn('[PermitSigning] eth_chainId failed in DEV mode, defaulting to 31337:', err.message);
-      return 31337;
-    }
-    throw new Error(`Failed to retrieve verified network chain ID from wallet: ${err.message || err}`);
+    throw new Error(`Failed to retrieve verified network chain ID from wallet: ${err?.message || err}`);
   }
+}
+
+/**
+ * Enforces that the wallet is connected to Ethereum Sepolia (chainId 11155111).
+ * Does NOT auto-switch networks; throws WrongNetworkError if connected to another chain.
+ */
+export async function assertSepoliaNetwork(expectedChainId: number = SEPOLIA_CHAIN_ID): Promise<number> {
+  const chainId = await getConnectedChainId();
+  if (chainId !== expectedChainId) {
+    throw new WrongNetworkError(chainId, expectedChainId);
+  }
+  return chainId;
+}
+
+/**
+ * Explicit user-initiated action to switch the connected wallet to Ethereum Sepolia (11155111).
+ * Only invokes wallet_addEthereumChain if Sepolia is missing from the user's wallet (error 4902).
+ */
+export async function switchToSepoliaNetwork(): Promise<number> {
+  if (!isWalletAvailable()) {
+    throw new Error('No Ethereum wallet extension detected to switch networks.');
+  }
+
+  try {
+    await window.ethereum!.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: SEPOLIA_CHAIN_ID_HEX }]
+    });
+  } catch (err: any) {
+    if (err?.code === 4001 || String(err?.message || '').toLowerCase().includes('user rejected')) {
+      throw new Error('Network switch to Ethereum Sepolia cancelled by user in wallet.');
+    }
+    if (err?.code === -32002) {
+      throw new Error('A network switch prompt is already open in your wallet extension.');
+    }
+    if (err?.code === 4902) {
+      try {
+        await window.ethereum!.request({
+          method: 'wallet_addEthereumChain',
+          params: [
+            {
+              chainId: SEPOLIA_CHAIN_ID_HEX,
+              chainName: 'Sepolia Test Network',
+              nativeCurrency: {
+                name: 'SepoliaETH',
+                symbol: 'SEP',
+                decimals: 18
+              },
+              rpcUrls: ['https://rpc.sepolia.org'],
+              blockExplorerUrls: ['https://sepolia.etherscan.io']
+            }
+          ]
+        });
+      } catch (addErr: any) {
+        if (addErr?.code === 4001 || String(addErr?.message || '').toLowerCase().includes('user rejected')) {
+          throw new Error('Adding Ethereum Sepolia network cancelled by user in wallet.');
+        }
+        throw new Error(`Failed to add Ethereum Sepolia network: ${addErr?.message || addErr}`);
+      }
+    } else {
+      throw new Error(`Failed to switch wallet to Ethereum Sepolia: ${err?.message || err}`);
+    }
+  }
+
+  return assertSepoliaNetwork(SEPOLIA_CHAIN_ID);
 }
 
 export interface DomainVerificationParams {
@@ -175,14 +323,13 @@ export interface DomainVerificationParams {
 export async function verifyDomainSeparator(params: DomainVerificationParams): Promise<string> {
   const { contractAddress, expectedDomainSeparator, backendContractAddress } = params;
 
-  if (!contractAddress || !ETH_ADDRESS_REGEX.test(contractAddress)) {
-    throw new Error(`Invalid or missing verifying contract address: ${contractAddress}`);
-  }
+  const validatedContract = validateNonZeroEthAddress(contractAddress, 'Verifying contract address');
 
   if (backendContractAddress && backendContractAddress.trim()) {
-    if (backendContractAddress.trim().toLowerCase() !== contractAddress.toLowerCase()) {
+    const validatedBackend = validateNonZeroEthAddress(backendContractAddress, 'Backend contract address');
+    if (validatedBackend.toLowerCase() !== validatedContract.toLowerCase()) {
       throw new Error(
-        `Contract address mismatch: frontend is configured for ${contractAddress} but backend relayer reported ${backendContractAddress}`
+        `Contract address mismatch: frontend is configured for ${validatedContract} but backend relayer reported ${validatedBackend}`
       );
     }
   }
@@ -200,7 +347,7 @@ export async function verifyDomainSeparator(params: DomainVerificationParams): P
       method: 'eth_call',
       params: [
         {
-          to: contractAddress,
+          to: validatedContract,
           data: '0x3644e515' // DOMAIN_SEPARATOR() selector
         },
         'latest'
@@ -219,7 +366,6 @@ export async function verifyDomainSeparator(params: DomainVerificationParams): P
 
     return liveSeparator;
   } catch (err: any) {
-    // If in dev environment and mock blockchain adapter is active, handle mock domain separator gracefully
     if (import.meta.env.DEV && expectedDomainSeparator.toLowerCase() === ('0x' + 'da'.repeat(32)).toLowerCase()) {
       console.warn('[PermitSigning] Development mock domain separator detected, skipping live eth_call verification');
       return expectedDomainSeparator;
@@ -239,14 +385,14 @@ export interface SignPermitParams {
   backendContractAddress?: string | null;
 }
 
-/**
- * Normalizes error messages from wallet RPC interactions into clean, user-facing text.
- */
 function normalizeWalletError(err: any): Error {
   if (!err) return new Error('Unknown wallet error during signing.');
   const msg = err.message || String(err);
   if (err.code === 4001 || msg.includes('User rejected') || msg.includes('user rejected') || msg.includes('User denied')) {
     return new Error('Permit signing cancelled by user in wallet.');
+  }
+  if (err.code === -32002) {
+    return new Error('A wallet signature request is already pending. Please check your wallet extension.');
   }
   if (msg.includes('Method not found') || msg.includes('unsupported')) {
     return new Error('Wallet does not support eth_signTypedData_v4 EIP-712 signing.');
@@ -254,18 +400,16 @@ function normalizeWalletError(err: any): Error {
   return new Error(msg);
 }
 
-/**
- * Verifies that the connected wallet account matches the registered asset owner's wallet.
- */
 async function verifyConnectedOwner(expectedOwner: string): Promise<string> {
+  const normalizedExpected = validateNonZeroEthAddress(expectedOwner, 'Registered owner wallet').toLowerCase();
   let connected = await getConnectedAccount();
   if (!connected) {
     connected = await connectWallet();
   }
 
-  if (connected.toLowerCase() !== expectedOwner.toLowerCase().trim()) {
+  if (connected.toLowerCase() !== normalizedExpected) {
     const shortConnected = `${connected.slice(0, 6)}...${connected.slice(-4)}`;
-    const shortExpected = `${expectedOwner.slice(0, 6)}...${expectedOwner.slice(-4)}`;
+    const shortExpected = `${normalizedExpected.slice(0, 6)}...${normalizedExpected.slice(-4)}`;
     throw new Error(
       `Connected wallet (${shortConnected}) does not match the registered asset owner wallet (${shortExpected}). Please switch accounts in your wallet extension.`
     );
@@ -274,10 +418,10 @@ async function verifyConnectedOwner(expectedOwner: string): Promise<string> {
   return connected;
 }
 
-/**
- * Generates and signs an EIP-712 GrantPermit using the connected wallet.
- */
-export async function signGrantPermit(params: SignPermitParams): Promise<PermissionPermitPayload> {
+async function signPermissionPermit(
+  permitType: 'GrantPermit' | 'RevokePermit',
+  params: SignPermitParams
+): Promise<PermissionPermitPayload> {
   const {
     tokenId,
     expectedOwner,
@@ -289,29 +433,48 @@ export async function signGrantPermit(params: SignPermitParams): Promise<Permiss
     backendContractAddress
   } = params;
 
-  const isDemo = Boolean(import.meta.env.DEV && localStorage.getItem('truevault_demo_mode') === 'true');
+  const cleanTokenId = String(tokenId || '').trim();
+  const cleanNonce = String(nonce ?? '').trim();
+  if (!/^\d+$/.test(cleanTokenId)) {
+    throw new Error(`Invalid tokenId for permit signing: ${cleanTokenId || '(empty)'}`);
+  }
+  if (!/^\d+$/.test(cleanNonce)) {
+    throw new Error(`Invalid nonce for permit signing: ${cleanNonce || '(empty)'}`);
+  }
 
+  const normalizedOwner = validateNonZeroEthAddress(expectedOwner, 'Registered owner wallet').toLowerCase();
+  const normalizedGrantee = validateNonZeroEthAddress(grantee, 'Grantee wallet address').toLowerCase();
+  if (normalizedGrantee === normalizedOwner) {
+    throw new Error('Grantee address cannot be the asset owner address.');
+  }
+
+  const isDemo = Boolean(import.meta.env.DEV && localStorage.getItem('truevault_demo_mode') === 'true');
   if (!isWalletAvailable()) {
-    // Strictly dev-gated demo mode fallback
     if (isDemo) {
       const demoDeadline = (Math.floor(Date.now() / 1000) + (deadlineSeconds || 3600)).toString();
       return {
-        tokenId,
-        owner: expectedOwner.toLowerCase().trim(),
-        grantee: grantee.toLowerCase().trim(),
-        nonce,
+        tokenId: cleanTokenId,
+        owner: normalizedOwner,
+        grantee: normalizedGrantee,
+        nonce: cleanNonce,
         deadline: demoDeadline,
-        signature: '0x' + 'aa'.repeat(65)
+        signature: '0x' + (permitType === 'GrantPermit' ? 'aa' : 'bb').repeat(65)
       };
     }
-    throw new Error('No Ethereum wallet extension detected. Please install or enable MetaMask to sign the permit.');
+    throw new Error(
+      permitType === 'GrantPermit'
+        ? 'No Ethereum wallet extension detected. Please install or enable MetaMask to sign the permit.'
+        : 'No Ethereum wallet extension detected. Please install or enable MetaMask to sign the revocation permit.'
+    );
   }
 
-  const verifyingContract = getVerifyingContractAddress(contractAddress || backendContractAddress || undefined);
-  const owner = await verifyConnectedOwner(expectedOwner);
-  const chainId = await getConnectedChainId();
+  const verifyingContract = resolveAndValidateVerifyingContract({
+    contractAddress,
+    backendContractAddress
+  });
+  const owner = await verifyConnectedOwner(normalizedOwner);
+  const chainId = await assertSepoliaNetwork(SEPOLIA_CHAIN_ID);
 
-  // Verify domain separator if supplied
   if (expectedDomainSeparator) {
     await verifyDomainSeparator({
       contractAddress: verifyingContract,
@@ -321,10 +484,9 @@ export async function signGrantPermit(params: SignPermitParams): Promise<Permiss
   }
 
   const deadline = (Math.floor(Date.now() / 1000) + (deadlineSeconds || 3600)).toString();
-
   const typedData = {
-    types: GRANT_PERMIT_TYPES,
-    primaryType: 'GrantPermit',
+    types: permitType === 'GrantPermit' ? GRANT_PERMIT_TYPES : REVOKE_PERMIT_TYPES,
+    primaryType: permitType,
     domain: {
       name: EIP712_DOMAIN_NAME,
       version: EIP712_DOMAIN_VERSION,
@@ -332,10 +494,10 @@ export async function signGrantPermit(params: SignPermitParams): Promise<Permiss
       verifyingContract
     },
     message: {
-      tokenId,
+      tokenId: cleanTokenId,
       owner,
-      grantee: grantee.toLowerCase().trim(),
-      nonce,
+      grantee: normalizedGrantee,
+      nonce: cleanNonce,
       deadline
     }
   };
@@ -346,17 +508,17 @@ export async function signGrantPermit(params: SignPermitParams): Promise<Permiss
       params: [owner, JSON.stringify(typedData)]
     });
 
-    if (!signature || typeof signature !== 'string') {
-      throw new Error('Invalid signature returned by wallet.');
+    if (!signature || typeof signature !== 'string' || !SIGNATURE_HEX_REGEX.test(signature.trim())) {
+      throw new Error('Invalid ECDSA signature returned by wallet.');
     }
 
     return {
-      tokenId,
+      tokenId: cleanTokenId,
       owner,
-      grantee: grantee.toLowerCase().trim(),
-      nonce,
+      grantee: normalizedGrantee,
+      nonce: cleanNonce,
       deadline,
-      signature
+      signature: signature.trim()
     };
   } catch (err: any) {
     throw normalizeWalletError(err);
@@ -364,88 +526,49 @@ export async function signGrantPermit(params: SignPermitParams): Promise<Permiss
 }
 
 /**
- * Generates and signs an EIP-712 RevokePermit using the connected wallet.
+ * Generates and signs an EIP-712 GrantPermit on Ethereum Sepolia (chainId 11155111).
+ */
+export async function signGrantPermit(params: SignPermitParams): Promise<PermissionPermitPayload> {
+  return signPermissionPermit('GrantPermit', params);
+}
+
+/**
+ * Generates and signs an EIP-712 RevokePermit on Ethereum Sepolia (chainId 11155111).
  */
 export async function signRevokePermit(params: SignPermitParams): Promise<PermissionPermitPayload> {
-  const {
-    tokenId,
-    expectedOwner,
-    grantee,
-    nonce,
-    deadlineSeconds,
-    contractAddress,
-    expectedDomainSeparator,
-    backendContractAddress
-  } = params;
+  return signPermissionPermit('RevokePermit', params);
+}
 
-  const isDemo = Boolean(import.meta.env.DEV && localStorage.getItem('truevault_demo_mode') === 'true');
-
+/**
+ * Signs a server-issued wallet-binding challenge via personal_sign after explicit user confirmation.
+ * Enforces Sepolia chain ID (11155111) and verified active wallet match before calling personal_sign.
+ */
+export async function signWalletBindingChallenge(
+  message: string,
+  expectedWallet: string
+): Promise<string> {
+  if (typeof message !== 'string' || !message.trim()) {
+    throw new Error('Wallet binding challenge message is required.');
+  }
   if (!isWalletAvailable()) {
-    if (isDemo) {
-      const demoDeadline = (Math.floor(Date.now() / 1000) + (deadlineSeconds || 3600)).toString();
-      return {
-        tokenId,
-        owner: expectedOwner.toLowerCase().trim(),
-        grantee: grantee.toLowerCase().trim(),
-        nonce,
-        deadline: demoDeadline,
-        signature: '0x' + 'bb'.repeat(65)
-      };
-    }
-    throw new Error('No Ethereum wallet extension detected. Please install or enable MetaMask to sign the revocation permit.');
+    throw new Error('No Ethereum wallet extension detected. Please install or enable MetaMask to bind your wallet.');
   }
 
-  const verifyingContract = getVerifyingContractAddress(contractAddress || backendContractAddress || undefined);
-  const owner = await verifyConnectedOwner(expectedOwner);
-  const chainId = await getConnectedChainId();
-
-  // Verify domain separator if supplied
-  if (expectedDomainSeparator) {
-    await verifyDomainSeparator({
-      contractAddress: verifyingContract,
-      expectedDomainSeparator,
-      backendContractAddress
-    });
-  }
-
-  const deadline = (Math.floor(Date.now() / 1000) + (deadlineSeconds || 3600)).toString();
-
-  const typedData = {
-    types: REVOKE_PERMIT_TYPES,
-    primaryType: 'RevokePermit',
-    domain: {
-      name: EIP712_DOMAIN_NAME,
-      version: EIP712_DOMAIN_VERSION,
-      chainId,
-      verifyingContract
-    },
-    message: {
-      tokenId,
-      owner,
-      grantee: grantee.toLowerCase().trim(),
-      nonce,
-      deadline
-    }
-  };
+  const normalizedExpected = validateNonZeroEthAddress(expectedWallet, 'Target wallet address').toLowerCase();
+  const account = await verifyConnectedOwner(normalizedExpected);
+  await assertSepoliaNetwork(SEPOLIA_CHAIN_ID);
 
   try {
     const signature = await window.ethereum!.request({
-      method: 'eth_signTypedData_v4',
-      params: [owner, JSON.stringify(typedData)]
+      method: 'personal_sign',
+      params: [message, account]
     });
 
-    if (!signature || typeof signature !== 'string') {
-      throw new Error('Invalid signature returned by wallet.');
+    if (!signature || typeof signature !== 'string' || !SIGNATURE_HEX_REGEX.test(signature.trim())) {
+      throw new Error('Invalid ECDSA signature returned by wallet.');
     }
 
-    return {
-      tokenId,
-      owner,
-      grantee: grantee.toLowerCase().trim(),
-      nonce,
-      deadline,
-      signature
-    };
+    return signature.trim();
   } catch (err: any) {
     throw normalizeWalletError(err);
   }

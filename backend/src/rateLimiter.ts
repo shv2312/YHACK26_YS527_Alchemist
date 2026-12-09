@@ -101,3 +101,17 @@ export const uploadRateLimiter = createRateLimiter({
     return `ip_${req.ip || req.socket.remoteAddress || 'unknown'}`;
   }
 });
+
+// 3. Wallet Binding Rate Limiter: max 20 challenge/bind attempts per user per 15-minute window
+export const walletBindRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: 'Too many wallet binding requests. Please try again later.',
+  keyGenerator: (req: Request) => {
+    const user = (req as any).user;
+    if (user && user.id) {
+      return `wallet_user_${user.id}`;
+    }
+    return `wallet_ip_${req.ip || req.socket.remoteAddress || 'unknown'}`;
+  }
+});

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { assetService } from '../services/api';
 import { Link } from 'react-router-dom';
-import { FileText, Share2, Activity, ShieldCheck, Search, Filter, Fingerprint, LockKeyhole, Cpu } from 'lucide-react';
+import { FileText, Share2, Activity, ShieldCheck, Search, Filter, Fingerprint, LockKeyhole, Cpu, ChevronDown, RotateCcw } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 
@@ -14,34 +14,44 @@ export default function Dashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  useEffect(() => {
-    let mounted = true;
-    Promise.all([
-      assetService.getAssets(),
-      assetService.getHealth().catch(() => null)
-    ])
-      .then(([data, health]) => {
-        if (!mounted) return;
-        setAssets(Array.isArray(data) ? data : []);
-        const bc = String(health?.blockchain || '').toUpperCase();
-        if (bc === 'MOCK') {
-          setNetworkState('MOCK');
-        } else if (bc === 'AVAILABLE') {
-          setNetworkState('AVAILABLE');
-        } else {
-          setNetworkState('UNAVAILABLE');
-        }
-      })
-      .catch((err: any) => {
-        if (!mounted) return;
-        setError(err?.response?.data?.error || err?.message || 'Failed to fetch assets');
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [data, health] = await Promise.all([
+        assetService.getAssets(),
+        assetService.getHealth().catch(() => null)
+      ]);
+      setAssets(Array.isArray(data) ? data : []);
+      const bc = String(health?.blockchain || '').toUpperCase();
+      if (bc === 'MOCK') {
+        setNetworkState('MOCK');
+      } else if (bc === 'AVAILABLE') {
+        setNetworkState('AVAILABLE');
+      } else {
         setNetworkState('UNAVAILABLE');
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => { mounted = false; };
+      }
+    } catch (err: any) {
+      setError(err?.response?.data?.error || err?.message || 'Failed to fetch assets');
+      setNetworkState('UNAVAILABLE');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const initDashboard = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadDashboard();
+      }
+    };
+    void initDashboard();
+    return () => {
+      active = false;
+    };
+  }, [loadDashboard]);
 
   const ownedCount = assets.filter(a => a.accessStatus === 'OWNER').length;
   const sharedCount = assets.filter(a => a.accessStatus === 'SHARED').length;
@@ -69,14 +79,19 @@ export default function Dashboard() {
             </div>
             <div className="flex flex-wrap items-center gap-3 text-sm text-text-secondary">
               <span className="flex items-center"><LockKeyhole className="w-3.5 h-3.5 mr-1 text-primary" /> Role: <strong className="text-text-primary ml-1">{role}</strong></span>
-              <span className="font-mono bg-[#F4F6F8] px-2 py-0.5 rounded text-xs border border-border-light">{walletAddress}</span>
+              <span className="font-mono bg-[#F4F6F8] px-2 py-0.5 rounded text-xs border border-border-light break-all">
+                {walletAddress || 'No wallet bound'}
+              </span>
+              <Link to="/roles" className="text-xs font-semibold text-primary hover:underline">
+                Manage Wallet
+              </Link>
             </div>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div className="bg-[#F7F8FA] p-3 rounded-xl border border-border-light">
-            <span className="text-text-muted uppercase tracking-wider block mb-0.5 text-[10px] font-bold">Biometric</span>
-            <span className="text-amber-600 font-semibold">Simulated</span>
+            <span className="text-text-muted uppercase tracking-wider block mb-0.5 text-[10px] font-bold">Session Auth</span>
+            <span className="text-emerald-700 font-semibold">Verified JWT</span>
           </div>
           <div className="bg-[#F7F8FA] p-3 rounded-xl border border-border-light">
             <span className="text-text-muted uppercase tracking-wider block mb-0.5 text-[10px] font-bold">Blockchain</span>
@@ -132,19 +147,30 @@ export default function Dashboard() {
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
-              <input type="text" placeholder="Search assets..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                className="input-light pl-9 pr-4 py-2 text-sm w-full sm:w-56" />
+              <input
+                type="text"
+                aria-label="Search assets by name"
+                placeholder="Search assets..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="input-light pl-9 pr-4 py-2 text-sm w-full sm:w-56"
+              />
             </div>
             <div className="relative">
               <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
-              <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
-                className="input-light pl-9 pr-8 py-2 text-sm appearance-none w-full sm:w-auto">
+              <select
+                aria-label="Filter assets by blockchain status"
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="input-light pl-9 pr-8 py-2 text-sm appearance-none w-full sm:w-auto"
+              >
                 <option value="ALL">All Status</option>
                 <option value="CONFIRMED">Confirmed</option>
                 <option value="DEMO">Demo</option>
                 <option value="PENDING">Pending</option>
                 <option value="FAILED">Failed</option>
               </select>
+              <ChevronDown className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none" />
             </div>
           </div>
         </div>
@@ -156,13 +182,25 @@ export default function Dashboard() {
               Loading assets...
             </div>
           ) : error ? (
-            <div className="flex flex-col items-center justify-center h-64 text-red-500">
-              <Activity className="w-10 h-10 mb-3 opacity-40" /> {error}
+            <div className="flex flex-col items-center justify-center h-64 px-4 text-center text-red-600">
+              <Activity className="w-10 h-10 mb-3 opacity-50" />
+              <p className="text-sm font-semibold">{error}</p>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="mt-4 inline-flex items-center px-4 py-2 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-100"
+              >
+                <RotateCcw className="w-3.5 h-3.5 mr-1.5" /> Retry
+              </button>
             </div>
           ) : filteredAssets.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-64 text-text-muted">
+            <div className="flex flex-col items-center justify-center h-64 text-text-muted text-sm">
               <FileText className="w-10 h-10 mb-3 opacity-30" />
-              <p>No assets found.</p>
+              <p>
+                {assets.length > 0
+                  ? 'No assets match your search or status filter.'
+                  : 'No assets in your vault yet.'}
+              </p>
             </div>
           ) : (
             <table className="min-w-full">

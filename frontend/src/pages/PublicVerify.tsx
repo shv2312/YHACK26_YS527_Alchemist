@@ -1,9 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, Shield, CheckCircle, AlertTriangle, ArrowLeft, UploadCloud, X, Copy, Check, FileCheck } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { assetService } from '../services/api';
+import { classifyPublicVerificationResult } from '../services/verificationStatus';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB limit
 
@@ -41,6 +42,15 @@ export default function PublicVerify() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hashingIdRef = useRef<number>(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const processFile = async (file: File) => {
     setError('');
@@ -112,11 +122,21 @@ export default function PublicVerify() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleCopyHash = () => {
-    if (!query) return;
-    navigator.clipboard.writeText(query);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyHash = async () => {
+    if (!query || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(query);
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      // Clipboard write permission denied or unsupported in this browser context.
+    }
   };
 
   const handleVerify = async (e: React.FormEvent) => {
@@ -380,102 +400,81 @@ export default function PublicVerify() {
           )}
 
           {/* Verification Result */}
-          {result && (
-            <div className={`bg-white rounded-[18px] border shadow-sm p-8 ${result.verified ? 'border-border-light' : 'border-red-200'}`}>
-              <div className="flex items-center justify-between border-b border-border-light pb-5 mb-5">
-                <div className="flex items-center">
-                  {result.verified ? (
-                    <CheckCircle className="w-7 h-7 text-emerald-500 mr-3" />
-                  ) : (
-                    <AlertTriangle className="w-7 h-7 text-red-500 mr-3" />
-                  )}
-                  <div>
-                    <h3 className="text-lg font-bold text-text-primary">
-                      {result.verified ? 'Asset Record Verified' : 'Integrity Verification Failed'}
-                    </h3>
-                    <p className="text-sm text-text-secondary mt-0.5">
-                      {result.verified
-                        ? (result.fileName ? `Matched from file: ${result.fileName}` : 'Cryptographic proof verified on TrueVault')
-                        : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
-                        ? 'Blockchain verification service is currently unavailable.'
-                        : result.blockchainStatus === 'TAMPER_DETECTED'
-                        ? 'Stored file integrity check failed or ciphertext was altered.'
-                        : 'Asset record is not confirmed or integrity check failed.'}
-                    </p>
+          {result && (() => {
+            const presentation = classifyPublicVerificationResult(
+              Boolean(result.verified),
+              String(result.blockchainStatus || ''),
+              result.fileName
+            );
+            return (
+              <div className={`bg-white rounded-[18px] border shadow-sm p-8 ${presentation.cardBorderClass}`}>
+                <div className="flex items-center justify-between border-b border-border-light pb-5 mb-5">
+                  <div className="flex items-center">
+                    {presentation.verified ? (
+                      <CheckCircle className="w-7 h-7 text-emerald-500 mr-3" />
+                    ) : presentation.isTemporaryUnavailable ? (
+                      <AlertTriangle className="w-7 h-7 text-amber-500 mr-3" />
+                    ) : (
+                      <AlertTriangle className="w-7 h-7 text-red-500 mr-3" />
+                    )}
+                    <div>
+                      <h3 className="text-lg font-bold text-text-primary">
+                        {presentation.heading}
+                      </h3>
+                      <p className="text-sm text-text-secondary mt-0.5">
+                        {presentation.description}
+                      </p>
+                    </div>
                   </div>
+                  <StatusBadge
+                    status={presentation.badgeStatus}
+                    text={presentation.badgeText}
+                  />
                 </div>
-                <StatusBadge
-                  status={
-                    result.verified
-                      ? result.blockchainStatus === 'DEMO'
-                        ? 'info'
-                        : 'success'
-                      : 'danger'
-                  }
-                  text={
-                    result.verified
-                      ? result.blockchainStatus === 'DEMO'
-                        ? 'Demo Ledger'
-                        : 'Verified Ledger'
-                      : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
-                      ? 'Blockchain Unavailable'
-                      : result.blockchainStatus === 'TAMPER_DETECTED'
-                      ? 'Tamper Detected'
-                      : 'Verification Failed'
-                  }
-                />
-              </div>
-              <div className="space-y-5">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div>
+                      <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
+                        Blockchain Record Status
+                      </p>
+                      <StatusBadge
+                        status={
+                          result.blockchainStatus === 'CONFIRMED'
+                            ? 'success'
+                            : result.blockchainStatus === 'DEMO'
+                            ? 'info'
+                            : result.blockchainStatus === 'PENDING' ||
+                              result.blockchainStatus === 'STORAGE_UNAVAILABLE' ||
+                              result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
+                            ? 'warning'
+                            : 'danger'
+                        }
+                        text={result.blockchainStatus}
+                      />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
+                        Integrity Verification
+                      </p>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-bold border ${presentation.integrityClass}`}
+                      >
+                        {presentation.integrityLabel}
+                      </span>
+                    </div>
+                  </div>
                   <div>
                     <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
-                      Blockchain Record Status
+                      Verified SHA-256 Fingerprint
                     </p>
-                    <StatusBadge
-                      status={
-                        result.blockchainStatus === 'CONFIRMED'
-                          ? 'success'
-                          : result.blockchainStatus === 'DEMO'
-                          ? 'info'
-                          : result.blockchainStatus === 'PENDING'
-                          ? 'warning'
-                          : 'danger'
-                      }
-                      text={result.blockchainStatus}
-                    />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
-                      Integrity Verification
+                    <p className="text-xs font-mono text-primary bg-[#F4F6F8] p-3 rounded-xl border border-border-light break-all select-all">
+                      {result.fileHash}
                     </p>
-                    <span
-                      className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-mono font-bold border ${
-                        result.verified
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-red-50 text-red-700 border-red-200'
-                      }`}
-                    >
-                      {result.verified
-                        ? 'PASSED (UNMODIFIED)'
-                        : result.blockchainStatus === 'BLOCKCHAIN_UNAVAILABLE'
-                        ? 'FAILED (BLOCKCHAIN UNAVAILABLE)'
-                        : result.blockchainStatus === 'PENDING' || result.blockchainStatus === 'FAILED'
-                        ? 'FAILED (UNCONFIRMED RECORD)'
-                        : 'FAILED (TAMPERED)'}
-                    </span>
                   </div>
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">
-                    Verified SHA-256 Fingerprint
-                  </p>
-                  <p className="text-xs font-mono text-primary bg-[#F4F6F8] p-3 rounded-xl border border-border-light break-all select-all">
-                    {result.fileHash}
-                  </p>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>

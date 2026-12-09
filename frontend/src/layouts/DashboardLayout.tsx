@@ -10,6 +10,13 @@ export default function DashboardLayout() {
   const location = useLocation();
   const { institutionName, role, walletAddress, isAuthenticated, isDemoMode, logout } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const shortWallet = walletAddress
+    ? walletAddress.length > 14
+      ? `${walletAddress.slice(0, 6)}...${walletAddress.slice(-4)}`
+      : walletAddress
+    : '';
 
   useEffect(() => {
     if (!isAuthenticated) { navigate('/login'); }
@@ -27,9 +34,15 @@ export default function DashboardLayout() {
   }, [isMobileMenuOpen]);
 
   const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
     setIsMobileMenuOpen(false);
-    await logout();
-    navigate('/login');
+    try {
+      await logout();
+      navigate('/login');
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   const allNavItems: Array<{ name: string; path: string; icon: any; roles: Role[] }> = [
@@ -58,8 +71,9 @@ export default function DashboardLayout() {
       <aside
         id="mobile-navigation-drawer"
         aria-label="Mobile Navigation"
+        aria-hidden={!isMobileMenuOpen}
         className={`fixed inset-y-0 left-0 w-[260px] max-w-[80vw] bg-[#0B0F17] z-50 flex flex-col transition-transform duration-300 ease-in-out md:hidden shadow-2xl border-r border-white/10 ${
-          isMobileMenuOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none'
+          isMobileMenuOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none invisible'
         }`}
       >
         <div className="p-5 flex items-center justify-between border-b border-white/8">
@@ -103,11 +117,13 @@ export default function DashboardLayout() {
 
         <div className="p-3 border-t border-white/8">
           <button
+            type="button"
+            disabled={loggingOut}
             onClick={handleLogout}
-            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-400 hover:text-red-400 hover:bg-red-500/10 transition-all"
+            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-400 hover:text-red-400 hover:bg-red-500/10 transition-all disabled:opacity-50"
           >
             <LogOut className="w-4.5 h-4.5" />
-            <span>Logout Session</span>
+            <span>{loggingOut ? 'Signing Out...' : 'Logout Session'}</span>
           </button>
         </div>
       </aside>
@@ -140,10 +156,14 @@ export default function DashboardLayout() {
         </nav>
 
         <div className="p-3 border-t border-white/8">
-          <button onClick={handleLogout}
-            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-all">
+          <button
+            type="button"
+            disabled={loggingOut}
+            onClick={handleLogout}
+            className="flex items-center space-x-3 px-3 py-2.5 w-full rounded-xl text-sm font-medium text-gray-500 hover:text-red-400 hover:bg-red-500/10 transition-all disabled:opacity-50"
+          >
             <LogOut className="w-4.5 h-4.5" />
-            <span>Logout Session</span>
+            <span>{loggingOut ? 'Signing Out...' : 'Logout Session'}</span>
           </button>
         </div>
       </aside>
@@ -174,12 +194,20 @@ export default function DashboardLayout() {
               <Menu className="w-5 h-5" />
             </button>
             <h1 className="text-lg sm:text-xl font-bold text-text-primary tracking-tight truncate">
-              {navItems.find(i => i.path === location.pathname)?.name || 'TrueVault'}
+              {navItems.find(i => i.path === location.pathname)?.name ||
+                (location.pathname.startsWith('/asset/') ? 'Asset Details' : 'TrueVault')}
             </h1>
           </div>
           <div className="flex items-center space-x-2 sm:space-x-4 shrink-0">
             <span className="hidden md:inline text-xs text-text-secondary">{institutionName}</span>
-            <span className="hidden sm:inline text-xs text-text-muted font-mono bg-[#F4F6F8] px-2 py-1 rounded border border-border-light">{walletAddress}</span>
+            {shortWallet && (
+              <span
+                title={walletAddress || undefined}
+                className="hidden sm:inline text-xs text-text-muted font-mono bg-[#F4F6F8] px-2 py-1 rounded border border-border-light"
+              >
+                {shortWallet}
+              </span>
+            )}
             <StatusBadge status="info" text={role || 'N/A'} />
           </div>
         </header>

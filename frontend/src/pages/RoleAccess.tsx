@@ -11,34 +11,47 @@ import {
   FileText,
   Wallet,
   CheckCircle2,
-  Fingerprint
+  Fingerprint,
+  ExternalLink,
+  Link2
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { assetService } from '../services/api';
+import { assetService, authService } from '../services/api';
 import {
+  SEPOLIA_CHAIN_ID,
+  WrongNetworkError,
   isWalletAvailable,
   getConnectedAccount,
+  getConnectedChainId,
   connectWallet,
+  switchToSepoliaNetwork,
   signGrantPermit,
-  signRevokePermit
+  signRevokePermit,
+  signWalletBindingChallenge
 } from '../services/permitSigning';
 
 const ETH_ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 export default function RoleAccess() {
-  const { role } = useAuth();
+  const { role, walletAddress: accountWallet, updateWalletAddress } = useAuth();
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialAssetId = searchParams.get('assetId') || '';
 
   const [assets, setAssets] = useState<any[]>([]);
   const [assetsLoading, setAssetsLoading] = useState(true);
+  const [assetsError, setAssetsError] = useState<string | null>(null);
   const [selectedAssetId, setSelectedAssetId] = useState<string>(initialAssetId);
   const [blockchainMode, setBlockchainMode] = useState<'mock' | 'real'>('real');
+
+  // Explicit user-confirmed wallet-binding states
+  const [bindConfirmOpen, setBindConfirmOpen] = useState(false);
+  const [bindLoading, setBindLoading] = useState(false);
+  const [bindError, setBindError] = useState<string | null>(null);
 
   const [permissionsState, setPermissionsState] = useState<{
     assetId: string;
@@ -68,7 +81,9 @@ export default function RoleAccess() {
 
   // EIP-712 Client Signing States
   const [connectedWallet, setConnectedWallet] = useState<string | null>(null);
+  const [connectedChainId, setConnectedChainId] = useState<number | null>(null);
   const [isWalletConnecting, setIsWalletConnecting] = useState(false);
+  const [isSwitchingNetwork, setIsSwitchingNetwork] = useState(false);
   const [signingStep, setSigningStep] = useState<string | null>(null);
   const [lastTxHash, setLastTxHash] = useState<string | null>(null);
 
@@ -85,6 +100,9 @@ export default function RoleAccess() {
       getConnectedAccount().then(acc => {
         if (acc) setConnectedWallet(acc);
       });
+      getConnectedChainId()
+        .then(id => setConnectedChainId(id))
+        .catch(() => setConnectedChainId(null));
 
       const handleAccountsChanged = (accounts: string[]) => {
         workflowSessionRef.current++;
@@ -95,18 +113,24 @@ export default function RoleAccess() {
         if (accounts.length > 0 && accounts[0]) {
           const nextAccount = accounts[0].toLowerCase();
           setConnectedWallet(nextAccount);
+          getConnectedChainId()
+            .then(id => setConnectedChainId(id))
+            .catch(() => setConnectedChainId(null));
           toast.info(`Active wallet account switched to ${nextAccount.slice(0, 6)}...${nextAccount.slice(-4)}`);
         } else {
           setConnectedWallet(null);
+          setConnectedChainId(null);
           toast.warning('Wallet account disconnected.');
         }
       };
 
-      const handleChainChanged = (_chainIdHex: string) => {
+      const handleChainChanged = (chainIdHex: string) => {
         workflowSessionRef.current++;
         setSigningStep(null);
         setGranting(false);
         setRevokingWallet(null);
+        const parsed = parseInt(String(chainIdHex || ''), 16);
+        setConnectedChainId(Number.isInteger(parsed) && parsed > 0 ? parsed : null);
         toast.warning('Wallet network changed. In-progress signing operations invalidated.');
       };
 
@@ -116,6 +140,7 @@ export default function RoleAccess() {
         setGranting(false);
         setRevokingWallet(null);
         setConnectedWallet(null);
+        setConnectedChainId(null);
         toast.warning('Wallet provider disconnected.');
       };
 
@@ -136,6 +161,8 @@ export default function RoleAccess() {
     try {
       const account = await connectWallet();
       setConnectedWallet(account);
+      const chainId = await getConnectedChainId().catch(() => null);
+      setConnectedChainId(chainId);
       toast.success(
         `Connected wallet: ${account.slice(0, 6)}...${account.slice(-4)}`,
         'Wallet Connected'
@@ -147,36 +174,98 @@ export default function RoleAccess() {
     }
   };
 
-  // Load user assets and backend blockchain mode once on mount
-  useEffect(() => {
-    let mounted = true;
-    Promise.all([
-      assetService.getAssets(),
-      assetService.getHealth().catch(() => null)
-    ])
-      .then(([data, health]) => {
-        if (!mounted) return;
-        const bcStatus = String(health?.blockchain || '').toUpperCase();
-        setBlockchainMode(bcStatus === 'MOCK' ? 'mock' : 'real');
+  const handleSwitchToSepolia = async () => {
+    setIsSwitchingNetwork(true);
+    try {
+      const chainId = await switchToSepoliaNetwork();
+      setConnectedChainId(chainId);
+      toast.success('Wallet switched to Ethereum Sepolia (Chain ID 11155111).', 'Network Updated');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to switch wallet network to Sepolia.', 'Network Switch Failed');
+    } finally {
+      setIsSwitchingNetwork(false);
+    }
+  };
 
-        const list = Array.isArray(data) ? data : [];
-        setAssets(list);
-        setSelectedAssetId(prev => {
-          if (prev && list.some(a => a.id === prev)) {
-            return prev;
-          }
-          const firstManageable = list.find(a => a.accessStatus === 'OWNER') || list[0];
-          return firstManageable ? firstManageable.id : '';
-        });
-      })
-      .catch(err => {
-        console.error('Failed to load assets for role access:', err);
-      })
-      .finally(() => {
-        if (mounted) setAssetsLoading(false);
+  // Load user assets and backend blockchain mode
+  const loadAssets = useCallback(async () => {
+    setAssetsLoading(true);
+    setAssetsError(null);
+    try {
+      const [data, health] = await Promise.all([
+        assetService.getAssets(),
+        assetService.getHealth().catch(() => null)
+      ]);
+      const bcStatus = String(health?.blockchain || '').toUpperCase();
+      setBlockchainMode(bcStatus === 'MOCK' ? 'mock' : 'real');
+
+      const list = Array.isArray(data) ? data : [];
+      setAssets(list);
+      setSelectedAssetId(prev => {
+        if (prev && list.some(a => a.id === prev)) {
+          return prev;
+        }
+        const firstManageable = list.find(a => a.accessStatus === 'OWNER') || list[0];
+        return firstManageable ? firstManageable.id : '';
       });
-    return () => { mounted = false; };
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'Failed to load vault assets.';
+      setAssetsError(msg);
+      console.error('Failed to load assets for role access:', err);
+    } finally {
+      setAssetsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const initAssets = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadAssets();
+      }
+    };
+    void initAssets();
+    return () => {
+      active = false;
+    };
+  }, [loadAssets]);
+
+  const handleConfirmBindWallet = async () => {
+    if (!connectedWallet) return;
+    if (blockchainMode === 'real' && connectedChainId !== null && connectedChainId !== SEPOLIA_CHAIN_ID) {
+      setBindError(`Wrong network (chain ID ${connectedChainId}). Switch to Ethereum Sepolia (${SEPOLIA_CHAIN_ID}) first.`);
+      return;
+    }
+
+    setBindLoading(true);
+    setBindError(null);
+    try {
+      const challenge = await authService.requestWalletChallenge(connectedWallet);
+      const signature = await signWalletBindingChallenge(challenge.message, challenge.walletAddress);
+      const result = await authService.bindWallet({
+        challengeId: challenge.challengeId,
+        walletAddress: challenge.walletAddress,
+        signature
+      });
+      updateWalletAddress(result.walletAddress);
+      setBindConfirmOpen(false);
+      toast.success(
+        `Wallet ${result.walletAddress.slice(0, 6)}...${result.walletAddress.slice(-4)} bound to your account.`,
+        'Wallet Bound Securely'
+      );
+      await loadAssets();
+      if (selectedAssetId) {
+        await refreshPermissions(selectedAssetId);
+      }
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'Failed to bind MetaMask wallet.';
+      setBindError(msg);
+      toast.error(msg, err instanceof WrongNetworkError ? 'Wrong Network — Switch to Sepolia' : 'Wallet Binding Failed');
+    } finally {
+      setBindLoading(false);
+    }
+  };
 
   const selectedAsset = assets.find(a => a.id === selectedAssetId);
   const selectedStatus = selectedAsset?.blockchainStatus || selectedAsset?.status;
@@ -448,7 +537,10 @@ export default function RoleAccess() {
         err.response?.data?.error ||
         err.message ||
         'Failed to grant permission on blockchain';
-      toast.error(errorMsg, 'Grant Authorization Failed');
+      toast.error(
+        errorMsg,
+        err instanceof WrongNetworkError ? 'Wrong Network — Switch to Sepolia' : 'Grant Authorization Failed'
+      );
     } finally {
       if (workflowSessionRef.current === currentSession) {
         setGranting(false);
@@ -542,7 +634,10 @@ export default function RoleAccess() {
         err.response?.data?.error ||
         err.message ||
         'Failed to revoke permission on blockchain';
-      toast.error(errorMsg, 'Revoke Failed');
+      toast.error(
+        errorMsg,
+        err instanceof WrongNetworkError ? 'Wrong Network — Switch to Sepolia' : 'Revoke Failed'
+      );
     } finally {
       if (workflowSessionRef.current === currentSession) {
         setRevokingWallet(null);
@@ -576,13 +671,23 @@ export default function RoleAccess() {
 
       {/* Transaction Success Banner */}
       {lastTxHash && (
-        <div className="p-4 bg-green-50 border border-green-200 rounded-2xl flex items-center justify-between text-xs text-green-800">
-          <div className="flex items-center space-x-2">
+        <div className="p-4 bg-green-50 border border-green-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-green-800">
+          <div className="flex flex-wrap items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
             <span>Latest Transaction:</span>
             <code className="font-mono bg-white px-2 py-0.5 rounded border border-green-200 text-green-900">
               {lastTxHash.length > 20 ? `${lastTxHash.slice(0, 10)}...${lastTxHash.slice(-8)}` : lastTxHash}
             </code>
+            {/^0x[a-fA-F0-9]{64}$/.test(lastTxHash) && (
+              <a
+                href={`https://sepolia.etherscan.io/tx/${lastTxHash}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center text-primary hover:underline font-semibold"
+              >
+                View on Etherscan <ExternalLink className="w-3 h-3 ml-1" />
+              </a>
+            )}
           </div>
           <span className="text-green-700 font-medium">
             {blockchainMode === 'mock' ? 'Recorded (Mock)' : 'Confirmed on Chain'}
@@ -608,8 +713,16 @@ export default function RoleAccess() {
               <div className="flex items-center text-xs text-text-muted">
                 <Loader2 className="w-4 h-4 animate-spin mr-1.5" /> Loading assets...
               </div>
+            ) : assetsError ? (
+              <div className="flex items-center gap-2 text-xs text-red-600 bg-red-50 border border-red-200 px-3 py-1.5 rounded-xl">
+                <span>{assetsError}</span>
+                <button type="button" onClick={loadAssets} className="font-semibold underline">
+                  Retry
+                </button>
+              </div>
             ) : (
               <select
+                aria-label="Select target asset for delegation"
                 value={selectedAssetId}
                 onChange={e => handleAssetChange(e.target.value)}
                 className="input-light text-sm max-w-xs font-medium"
@@ -628,8 +741,10 @@ export default function RoleAccess() {
 
             {selectedAssetId && canQueryPermissions && (
               <Button
+                type="button"
                 variant="secondary"
                 size="sm"
+                aria-label="Refresh permissions"
                 onClick={handleRefresh}
                 disabled={permissionsLoading}
                 title="Refresh on-chain permissions"
@@ -660,21 +775,23 @@ export default function RoleAccess() {
 
         {/* Wallet Authorization & Relayer Status */}
         <div className="mt-4 pt-4 border-t border-border-light flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Wallet className="w-4 h-4 text-text-muted" />
-            <span className="text-text-secondary font-medium">Owner Wallet:</span>
+            <span className="text-text-secondary font-medium">
+              {selectedAssetId ? 'Asset Owner Wallet:' : 'Account Wallet:'}
+            </span>
             <span className="font-mono text-text-primary bg-[#F7F8FA] px-2 py-0.5 rounded border border-border-light">
-              {ownerWallet
-                ? ownerWallet.length > 16
-                  ? `${ownerWallet.slice(0, 8)}...${ownerWallet.slice(-6)}`
-                  : ownerWallet
+              {(ownerWallet || accountWallet)
+                ? (ownerWallet || accountWallet)!.length > 16
+                  ? `${(ownerWallet || accountWallet)!.slice(0, 8)}...${(ownerWallet || accountWallet)!.slice(-6)}`
+                  : (ownerWallet || accountWallet)
                 : permissionsLoading
                 ? 'Loading...'
                 : 'Not configured'}
             </span>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             {blockchainMode === 'mock' ? (
               <span className="inline-flex items-center text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 font-medium">
                 Mock Blockchain Mode Active (Direct Backend Delegation)
@@ -701,19 +818,110 @@ export default function RoleAccess() {
                   </>
                 )}
               </Button>
-            ) : isOwnerConnected ? (
-              <span className="inline-flex items-center text-green-700 bg-green-50 px-2.5 py-1 rounded-lg border border-green-200 font-medium">
-                <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-green-600" />
-                Connected: {connectedWallet.slice(0, 6)}...{connectedWallet.slice(-4)} (Owner)
-              </span>
             ) : (
-              <span className="inline-flex items-center text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 font-medium">
-                <AlertTriangle className="w-3.5 h-3.5 mr-1 text-amber-600" />
-                Connected: {connectedWallet.slice(0, 6)}...{connectedWallet.slice(-4)} (Mismatch)
-              </span>
+              <>
+                {isOwnerConnected ? (
+                  <span className="inline-flex items-center text-green-700 bg-green-50 px-2.5 py-1 rounded-lg border border-green-200 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-green-600" />
+                    Connected: {connectedWallet.slice(0, 6)}...{connectedWallet.slice(-4)} (Owner)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 font-medium">
+                    <AlertTriangle className="w-3.5 h-3.5 mr-1 text-amber-600" />
+                    Connected: {connectedWallet.slice(0, 6)}...{connectedWallet.slice(-4)} (Mismatch)
+                  </span>
+                )}
+                {connectedChainId !== null && connectedChainId !== SEPOLIA_CHAIN_ID && (
+                  <>
+                    <span className="inline-flex items-center text-red-700 bg-red-50 px-2.5 py-1 rounded-lg border border-red-200 font-medium">
+                      <AlertTriangle className="w-3.5 h-3.5 mr-1 text-red-600" />
+                      Wrong Network (Chain {connectedChainId}, Sepolia {SEPOLIA_CHAIN_ID} required)
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleSwitchToSepolia}
+                      disabled={isSwitchingNetwork}
+                      className="text-xs py-1 px-3 h-8"
+                    >
+                      {isSwitchingNetwork ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin mr-1" /> Switching...
+                        </>
+                      ) : (
+                        'Switch to Sepolia'
+                      )}
+                    </Button>
+                  </>
+                )}
+                {(!accountWallet || accountWallet.toLowerCase() !== connectedWallet.toLowerCase()) && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => { setBindError(null); setBindConfirmOpen(v => !v); }}
+                    disabled={bindLoading}
+                    className="text-xs py-1 px-3 h-8"
+                  >
+                    <Link2 className="w-3 h-3 mr-1" /> Bind Wallet to Account
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>
+
+        {/* Explicit User-Confirmed MetaMask Wallet Binding Flow */}
+        {bindConfirmOpen && connectedWallet && (
+          <div className="mt-4 p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-xs space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="font-bold text-text-primary flex items-center">
+                  <Link2 className="w-3.5 h-3.5 mr-1.5 text-primary" /> Confirm MetaMask Wallet Binding
+                </h4>
+                <p className="text-text-secondary mt-1 leading-relaxed">
+                  Bind your connected MetaMask wallet (<code className="font-mono">{connectedWallet}</code>) to your authenticated TrueVault account.
+                  Signing proves cryptographic ownership on Sepolia (Chain ID {SEPOLIA_CHAIN_ID}) without exposing private keys or submitting an on-chain transaction.
+                </p>
+                {accountWallet && accountWallet.toLowerCase() !== connectedWallet.toLowerCase() && (
+                  <p className="text-amber-800 mt-1">
+                    Current account wallet: <code className="font-mono">{accountWallet}</code>. Rebinding is blocked automatically if confirmed/pending assets already belong to the previous wallet.
+                  </p>
+                )}
+              </div>
+            </div>
+            {bindError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                {bindError}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleConfirmBindWallet}
+                disabled={bindLoading || (blockchainMode === 'real' && connectedChainId !== null && connectedChainId !== SEPOLIA_CHAIN_ID)}
+              >
+                {bindLoading ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin mr-1.5" /> Awaiting MetaMask Signature...
+                  </>
+                ) : (
+                  'Confirm & Sign in MetaMask'
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => { setBindConfirmOpen(false); setBindError(null); }}
+                disabled={bindLoading}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Privileged Identity Verification Registry (ADMIN / VERIFIER only) */}
@@ -788,7 +996,19 @@ export default function RoleAccess() {
                 <span className="font-semibold text-text-primary">{identityResult.message}</span>
                 <div className="font-mono text-text-secondary mt-0.5">{identityResult.walletAddress}</div>
                 {identityResult.txHash && (
-                  <div className="font-mono text-text-muted mt-0.5">Tx: {identityResult.txHash}</div>
+                  <div className="font-mono text-text-muted mt-0.5 flex flex-wrap items-center gap-2">
+                    <span>Tx: {identityResult.txHash}</span>
+                    {/^0x[a-fA-F0-9]{64}$/.test(identityResult.txHash) && (
+                      <a
+                        href={`https://sepolia.etherscan.io/tx/${identityResult.txHash}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center text-primary hover:underline font-sans font-semibold"
+                      >
+                        Etherscan <ExternalLink className="w-3 h-3 ml-1" />
+                      </a>
+                    )}
+                  </div>
                 )}
               </div>
               <StatusBadge

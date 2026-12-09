@@ -81,8 +81,42 @@ export const authService = {
       }
       throw e;
     }
+  },
+
+  requestWalletChallenge: async (walletAddress: string): Promise<WalletChallengeResponse> => {
+    const res = await api.post('/auth/wallet/challenge', {
+      walletAddress,
+      action: 'BIND_WALLET'
+    });
+    return res.data;
+  },
+
+  bindWallet: async (payload: {
+    challengeId: string;
+    walletAddress: string;
+    signature: string;
+  }): Promise<WalletBindResponse> => {
+    const res = await api.post('/auth/wallet/bind', payload);
+    return res.data;
   }
 };
+
+export interface WalletChallengeResponse {
+  challengeId: string;
+  walletAddress: string;
+  action: string;
+  chainId: number;
+  domain: string;
+  message: string;
+  expiresAt: string;
+}
+
+export interface WalletBindResponse {
+  message: string;
+  walletAddress: string;
+  previousWallet: string | null;
+  onChainVerified: boolean | null;
+}
 
 export interface PermissionPermitPayload {
   tokenId: string;
@@ -146,9 +180,15 @@ export const assetService = {
     }
   },
 
-  uploadAsset: async (formData: FormData) => {
+  uploadAsset: async (formData: FormData, onUploadProgress?: (percent: number) => void) => {
     try {
-      const res = await api.post('/assets/upload', formData); // Axios automatically sets correct headers for FormData without manual boundary
+      const res = await api.post('/assets/upload', formData, {
+        onUploadProgress: (progressEvent) => {
+          if (!onUploadProgress || !progressEvent.total) return;
+          const percent = Math.min(100, Math.max(0, Math.round((progressEvent.loaded * 100) / progressEvent.total)));
+          onUploadProgress(percent);
+        }
+      }); // Axios automatically sets correct headers for FormData without manual boundary
       return res.data;
     } catch (e: any) {
       if (e.message === 'Real login required for this operation.') throw e;
@@ -271,9 +311,9 @@ export const assetService = {
     }
   },
 
-  getAuditLogs: async () => {
+  getAuditLogs: async (params?: { limit?: number; offset?: number }) => {
     try {
-      const res = await api.get('/audit');
+      const res = await api.get('/audit', { params });
       return res.data;
     } catch (e: any) {
       if (e.message === 'Real login required for this operation.') throw e;

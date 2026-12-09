@@ -1,7 +1,8 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useState, useEffect, useCallback } from 'react';
 import { assetService } from '../services/api';
-import { Download, Shield, Key, Eye, Ban, CheckCircle2, FileText, ArrowLeft, Clock, Search, RotateCcw } from 'lucide-react';
+import { classifyPublicVerificationResult, type PublicVerificationPresentation } from '../services/verificationStatus';
+import { Download, Shield, Key, Eye, Ban, CheckCircle2, FileText, ArrowLeft, Clock, Search, RotateCcw, Loader2, ExternalLink } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +22,12 @@ export default function AssetDetails() {
   const [auditLoading, setAuditLoading] = useState<boolean>(true);
   const [auditError, setAuditError] = useState<string>('');
   const [retrying, setRetrying] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const [verifyPresentation, setVerifyPresentation] = useState<PublicVerificationPresentation | null>(null);
+  const [verifyError, setVerifyError] = useState('');
+  const [showRawMetadata, setShowRawMetadata] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -100,6 +107,9 @@ export default function AssetDetails() {
   const hasAccess = asset.accessStatus === 'OWNER' || asset.accessStatus === 'SHARED';
 
   const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    setDownloadError('');
     try {
       const blob = await assetService.downloadAsset(asset.id);
       const url = window.URL.createObjectURL(blob);
@@ -115,8 +125,15 @@ export default function AssetDetails() {
         window.URL.revokeObjectURL(url);
       }, 1000);
       toast.success(`Download started for ${asset.name}`, 'Asset Decrypted');
-    } catch {
-      toast.error('Failed to download or decrypt asset. Ensure you have valid access permissions.', 'Download Failed');
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.error ||
+        err?.message ||
+        'Failed to download or decrypt asset. Ensure you have valid access permissions.';
+      setDownloadError(msg);
+      toast.error(msg, 'Download Failed');
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -150,15 +167,27 @@ export default function AssetDetails() {
   };
 
   const handleVerify = async () => {
+    if (verifying) return;
+    setVerifying(true);
+    setVerifyError('');
+    setVerifyPresentation(null);
     try {
       const result = await assetService.verifyAsset(asset.fileHash);
-      if (result.verified) {
+      const presentation = classifyPublicVerificationResult(Boolean(result.verified), String(result.status || ''));
+      setVerifyPresentation(presentation);
+      if (presentation.verified) {
         toast.success('Asset cryptographic fingerprint matches blockchain registry.', 'Integrity Verified');
+      } else if (presentation.isTemporaryUnavailable) {
+        toast.warning(presentation.description, presentation.badgeText);
       } else {
-        toast.error('Asset integrity check failed. The file or metadata may have been tampered with.', 'Verification Failed');
+        toast.error(presentation.description, presentation.badgeText);
       }
-    } catch {
-      toast.error('An error occurred during blockchain verification.', 'Verification Error');
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'An error occurred during blockchain verification.';
+      setVerifyError(msg);
+      toast.error(msg, 'Verification Error');
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -197,12 +226,42 @@ export default function AssetDetails() {
               </Button>
             )}
             {hasAccess ? (
-              <Button size="md" onClick={handleDownload}><Download className="w-4 h-4 mr-2" /> Download</Button>
+              <Button size="md" onClick={handleDownload} disabled={downloading}>
+                {downloading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}
+                {downloading ? 'Decrypting...' : 'Download'}
+              </Button>
             ) : (
               <Button disabled variant="secondary"><Ban className="w-4 h-4 mr-2" /> Access Denied</Button>
             )}
           </div>
         </div>
+
+        {(downloadError || verifyError || verifyPresentation) && (
+          <div className="px-8 pt-6 space-y-3">
+            {downloadError && (
+              <div role="alert" className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-3">
+                <span><strong>Download failed:</strong> {downloadError}</span>
+                <button type="button" onClick={handleDownload} disabled={downloading} className="font-semibold underline shrink-0">
+                  Retry Download
+                </button>
+              </div>
+            )}
+            {verifyError && (
+              <div role="alert" className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-3">
+                <span><strong>Verification error:</strong> {verifyError}</span>
+                <button type="button" onClick={handleVerify} disabled={verifying} className="font-semibold underline shrink-0">
+                  Retry Verification
+                </button>
+              </div>
+            )}
+            {verifyPresentation && (
+              <div className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${verifyPresentation.integrityClass}`}>
+                <span><strong>{verifyPresentation.heading}:</strong> {verifyPresentation.description}</span>
+                <StatusBadge status={verifyPresentation.badgeStatus} text={verifyPresentation.badgeText} />
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="p-8 grid grid-cols-1 lg:grid-cols-2 gap-10">
           <div className="space-y-6">
@@ -218,6 +277,19 @@ export default function AssetDetails() {
                 )}
               </div>
               <div><p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1 flex items-center"><CheckCircle2 className="w-3.5 h-3.5 mr-1.5 text-emerald-600" /> SHA-256 Hash</p><p className="text-xs font-mono text-text-secondary break-all bg-[#F4F6F8] p-3 rounded-xl border border-border-light">{asset.fileHash}</p></div>
+              {asset.mintTxHash && /^0x[a-fA-F0-9]{64}$/.test(asset.mintTxHash) && (
+                <div>
+                  <p className="text-xs font-bold text-text-muted uppercase tracking-wider mb-1">Sepolia Mint Transaction</p>
+                  <a
+                    href={`https://sepolia.etherscan.io/tx/${asset.mintTxHash}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center text-xs font-mono text-primary hover:underline break-all"
+                  >
+                    {asset.mintTxHash} <ExternalLink className="w-3.5 h-3.5 ml-1.5 shrink-0" />
+                  </a>
+                </div>
+              )}
             </div>
             <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider border-b border-border-light pb-3 pt-4">Network Status</h3>
             <div className="space-y-3">
@@ -249,32 +321,54 @@ export default function AssetDetails() {
               <Button
                 variant="secondary"
                 className="justify-start"
-                onClick={() => toast.info('Cryptographic metadata, hash, and identifiers are shown in the adjacent metadata panel.', 'Asset Metadata')}
+                onClick={() => setShowRawMetadata(v => !v)}
               >
-                <Eye className="w-4 h-4 mr-2 text-text-muted" /> View Metadata
+                <Eye className="w-4 h-4 mr-2 text-text-muted" /> {showRawMetadata ? 'Hide Raw Metadata' : 'View Raw Metadata'}
               </Button>
-              <Button variant="secondary" className="justify-start" onClick={handleVerify}>
-                <Search className="w-4 h-4 mr-2 text-primary" /> Verify Integrity
+              <Button variant="secondary" className="justify-start" onClick={handleVerify} disabled={verifying}>
+                {verifying ? <Loader2 className="w-4 h-4 mr-2 animate-spin text-primary" /> : <Search className="w-4 h-4 mr-2 text-primary" />}
+                {verifying ? 'Verifying...' : 'Verify Integrity'}
               </Button>
               {(isOwner || role === 'ADMIN') && (
                 <>
                   <Button
                     variant="secondary"
                     className="justify-start"
-                    onClick={() => navigate(`/roles?assetId=${asset.id}`)}
+                    onClick={() => navigate(`/roles?assetId=${asset.id}&mode=grant`)}
                   >
                     <Shield className="w-4 h-4 mr-2 text-blue-500" /> Grant Access
                   </Button>
                   <Button
                     variant="secondary"
                     className="justify-start border-red-200 hover:bg-red-50"
-                    onClick={() => navigate(`/roles?assetId=${asset.id}`)}
+                    onClick={() => navigate(`/roles?assetId=${asset.id}&mode=revoke`)}
                   >
                     <Ban className="w-4 h-4 mr-2 text-red-500" /> Revoke Access
                   </Button>
                 </>
               )}
             </div>
+
+            {showRawMetadata && (
+              <pre className="p-4 rounded-xl bg-[#0B0F17] text-gray-200 text-xs font-mono overflow-x-auto border border-white/10">
+                {JSON.stringify(
+                  {
+                    id: asset.id,
+                    name: asset.name,
+                    type: asset.type,
+                    ownerWallet: asset.ownerWallet,
+                    nftTokenId: asset.nftTokenId,
+                    mintTxHash: asset.mintTxHash || null,
+                    fileHash: asset.fileHash,
+                    accessStatus: asset.accessStatus,
+                    blockchainStatus: asset.blockchainStatus,
+                    createdAt: asset.createdAt
+                  },
+                  null,
+                  2
+                )}
+              </pre>
+            )}
 
             <div className="flex items-center justify-between border-b border-border-light pb-3 pt-4">
               <h3 className="text-sm font-bold text-text-muted uppercase tracking-wider">Asset Audit History</h3>

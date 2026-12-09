@@ -14,6 +14,7 @@ interface AuthState {
 interface AuthContextType extends AuthState {
   login: (institutionName: string, role: Role, walletAddress: string, isDemoMode?: boolean) => void;
   logout: () => void;
+  updateWalletAddress: (walletAddress: string) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -103,12 +104,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     });
   };
 
+  const updateWalletAddress = (nextWallet: string) => {
+    setAuthState(prev => ({ ...prev, walletAddress: nextWallet }));
+  };
+
   if (authState.isLoading) {
     return <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA]"><div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin"></div></div>;
   }
 
   return (
-    <AuthContext.Provider value={{ ...authState, login, logout }}>
+    <AuthContext.Provider value={{ ...authState, login, logout, updateWalletAddress }}>
       {children}
     </AuthContext.Provider>
   );

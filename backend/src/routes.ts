@@ -12,9 +12,15 @@ import { logEvent } from './audit';
 import { blockchainAdapter, IBlockchainAdapter } from './blockchainAdapter';
 import { sanitizeBlockchainError, ZERO_ADDRESS } from './blockchain/RealBlockchainAdapter';
 import { encryptFile, decryptFile, generateHash } from './crypto';
-import { createRateLimiter, loginRateLimiter, uploadRateLimiter } from './rateLimiter';
+import { createRateLimiter, loginRateLimiter, uploadRateLimiter, walletBindRateLimiter } from './rateLimiter';
 import { ensureStorageReady, storeEncryptedBlob, readEncryptedBlob, removeStoredBlob } from './storage';
 import { reconcilePendingAssets, InvalidReconciliationOptionError } from './reconciliation';
+import {
+  WalletBindingError,
+  createWalletBindChallenge,
+  resolveRequestDomain,
+  verifyAndConsumeWalletBind
+} from './walletBinding';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -186,6 +192,55 @@ router.get('/auth/me', authenticateToken, async (req: AuthRequest, res) => {
   }
 });
 
+// Request Single-Use Wallet Binding Challenge
+router.post('/auth/wallet/challenge', authenticateToken, walletBindRateLimiter, async (req: AuthRequest, res) => {
+  try {
+    const { walletAddress, action } = req.body || {};
+    const domain = resolveRequestDomain(req.headers);
+    const challenge = await createWalletBindChallenge({
+      userId: req.user!.id,
+      walletAddress,
+      action,
+      domain,
+      auditLogger: logEvent
+    });
+    return res.json(challenge);
+  } catch (err: any) {
+    if (err instanceof WalletBindingError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('Wallet challenge generation error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to generate wallet binding challenge' });
+  }
+});
+
+// Verify Signed Challenge and Atomically Bind Wallet
+router.post('/auth/wallet/bind', authenticateToken, walletBindRateLimiter, async (req: AuthRequest, res) => {
+  try {
+    const { challengeId, walletAddress, signature } = req.body || {};
+    const domain = resolveRequestDomain(req.headers);
+    const result = await verifyAndConsumeWalletBind({
+      userId: req.user!.id,
+      challengeId,
+      walletAddress,
+      signature,
+      domain,
+      bcAdapter: blockchainAdapter,
+      auditLogger: logEvent
+    });
+    return res.json({
+      message: 'Wallet bound to your TrueVault account.',
+      ...result
+    });
+  } catch (err: any) {
+    if (err instanceof WalletBindingError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error('Wallet binding error:', err?.message || err);
+    return res.status(500).json({ error: 'Failed to bind wallet address' });
+  }
+});
+
 export function getShareableAssetStatuses(mode: string | undefined = process.env.BLOCKCHAIN_MODE): string[] {
   return (mode || '').trim() === 'mock' ? ['CONFIRMED', 'DEMO'] : ['CONFIRMED'];
 }
@@ -351,6 +406,25 @@ router.get('/assets/:id', authenticateToken, async (req: AuthRequest, res) => {
     }
 
     const isMinted = asset.status === 'CONFIRMED' || asset.status === 'DEMO';
+    let mintTxHash: string | null = null;
+    if (asset.status === 'CONFIRMED') {
+      const confirmLog = await prisma.auditEvent.findFirst({
+        where: { assetId: asset.id, action: 'BLOCKCHAIN_TRANSACTION_CONFIRMED' },
+        orderBy: { timestamp: 'desc' },
+        select: { details: true }
+      });
+      if (confirmLog?.details) {
+        try {
+          const parsed = JSON.parse(confirmLog.details);
+          if (typeof parsed?.txHash === 'string' && /^0x[a-fA-F0-9]{64}$/.test(parsed.txHash)) {
+            mintTxHash = parsed.txHash;
+          }
+        } catch {
+          // Ignore malformed audit details JSON
+        }
+      }
+    }
+
     res.json({
       id: asset.id,
       name: asset.name,
@@ -358,6 +432,7 @@ router.get('/assets/:id', authenticateToken, async (req: AuthRequest, res) => {
       ownerId: asset.ownerId,
       ownerWallet: asset.owner?.walletAddress,
       nftTokenId: isMinted ? asset.nftTokenId : null,
+      mintTxHash,
       fileHash: asset.fileHash,
       accessStatus: access.accessStatus,
       blockchainStatus: asset.status,
@@ -1575,6 +1650,9 @@ function deriveAuditActorCategory(action: string, details?: string | null): stri
 
   if (act.startsWith('IDENTITY_')) {
     return 'Verifier / Admin';
+  }
+  if (act.startsWith('WALLET_')) {
+    return 'Account Owner';
   }
   if (act === 'PERMISSION_GRANTED' || act === 'PERMISSION_REVOKED') {
     return parsed?.method === 'EIP712_PERMIT' ? 'Asset Owner (Permit)' : 'Owner / Admin';

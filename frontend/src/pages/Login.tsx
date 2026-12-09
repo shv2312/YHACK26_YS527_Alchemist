@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { institutions, type Institution, type Role } from '../config/institutions';
-import { Shield, Fingerprint, Wallet, ChevronRight, ArrowLeft, Landmark, GraduationCap, Building2, Scale, CheckCircle2, LockKeyhole, Eye, EyeOff } from 'lucide-react';
+import { Shield, ChevronRight, ArrowLeft, Landmark, GraduationCap, Building2, Scale, CheckCircle2, LockKeyhole, Eye, EyeOff } from 'lucide-react';
 import { authService } from '../services/api';
 import { Button } from '../components/ui/Button';
 
@@ -18,33 +18,28 @@ const roleDescriptions: Record<string, string> = {
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login, isAuthenticated } = useAuth();
+  const { login } = useAuth();
   const toast = useToast();
 
   const [step, setStep] = useState(1);
   const [selectedInst, setSelectedInst] = useState<Institution | null>(null);
   const [selectedRole, setSelectedRole] = useState<Role | null>(null);
-  const [verifiedUser, setVerifiedUser] = useState<{ id: string; username: string; role: Role; walletAddress: string } | null>(null);
-  const [roleMismatchNotice, setRoleMismatchNotice] = useState<string>('');
   const [credId, setCredId] = useState('');
   const [password, setPassword] = useState('');
-  const [biometricType, setBiometricType] = useState<'fingerprint' | 'iris'>('fingerprint');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const handleBack = () => { 
-    setError(''); 
-    if (step === 3) setPassword(''); 
-    setStep(s => Math.max(1, s - 1)); 
+  const handleBack = () => {
+    setError('');
+    if (step === 3) setPassword('');
+    setStep(s => Math.max(1, s - 1));
   };
   const handleChangeInstitution = () => {
     setError('');
     setPassword('');
     setCredId('');
     setSelectedRole(null);
-    setVerifiedUser(null);
-    setRoleMismatchNotice('');
     setSelectedInst(null);
     setStep(1);
   };
@@ -54,14 +49,15 @@ export default function Login() {
   const handleCredsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!credId || !password) { setError('Please enter all required credentials.'); return; }
+    const trimmedCredId = credId.trim();
+    if (!trimmedCredId || !password) { setError('Please enter all required credentials.'); return; }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (credId.includes('@') && !emailRegex.test(credId)) { setError('Invalid email format'); return; }
+    if (trimmedCredId.includes('@') && !emailRegex.test(trimmedCredId)) { setError('Invalid email format'); return; }
 
     setLoading(true);
     try {
-      const res = await authService.login(credId, password);
+      const res = await authService.login(trimmedCredId, password);
       if (!res || !res.user || !res.token) {
         throw new Error('Authentication response did not contain a valid session token and user.');
       }
@@ -69,24 +65,14 @@ export default function Login() {
       const authoritativeRole = (res.user.role as Role) || 'VERIFIER';
       const authoritativeWallet = res.user.walletAddress || '';
 
-      setVerifiedUser({
-        id: res.user.id,
-        username: res.user.username,
-        role: authoritativeRole,
-        walletAddress: authoritativeWallet,
-      });
-
       if (selectedRole && selectedRole !== authoritativeRole) {
         const mismatchMsg = `Requested role '${selectedRole}' reconciled with authoritative account role '${authoritativeRole}'.`;
-        setRoleMismatchNotice(mismatchMsg);
         toast.info(mismatchMsg, 'Role Reconciled');
-      } else {
-        setRoleMismatchNotice('');
       }
 
       login(selectedInst?.name || 'Unknown', authoritativeRole, authoritativeWallet, false);
       setPassword('');
-      setStep(4);
+      navigate('/dashboard');
     } catch (err: any) {
       if (err.response?.status === 401) {
         setError('Username or password is incorrect.');
@@ -104,43 +90,7 @@ export default function Login() {
     }
   };
 
-  const handleWalletNext = () => {
-    if (!verifiedUser) return;
-    setStep(5);
-  };
-
-  const handleBiometric = (simulateFailure = false) => {
-    setError('');
-    if (!isAuthenticated || !verifiedUser) {
-      setError('Please sign in before continuing.');
-      setStep(3);
-      return;
-    }
-    
-    setLoading(true);
-    setTimeout(() => {
-      try {
-        if (simulateFailure) { 
-          setError('Demo biometric verification failed.'); 
-          return; 
-        }
-        // Preserve authoritative role and database wallet address
-        const finalRole = verifiedUser.role;
-        const finalWallet = verifiedUser.walletAddress;
-        login(selectedInst?.name || 'Unknown', finalRole, finalWallet, false);
-        navigate('/dashboard');
-      } finally {
-        setLoading(false);
-      }
-    }, 800);
-  };
-
-  const changeBiometricType = (type: 'fingerprint' | 'iris') => {
-    setError('');
-    setBiometricType(type);
-  };
-
-  const steps = ['Institution', 'Role', 'Credentials', 'Wallet', 'Verification'];
+  const steps = ['Institution', 'Role', 'Credentials'];
 
   return (
     <div className="min-h-screen bg-[#F7F8FA] flex flex-col">
@@ -189,23 +139,16 @@ export default function Login() {
                 <button onClick={handleBack} className="flex items-center text-sm text-text-secondary hover:text-text-primary transition-colors">
                   <ArrowLeft className="w-4 h-4 mr-1" /> Back
                 </button>
-                {step > 1 && step < 5 && (
+                {step > 1 && (
                   <button onClick={handleChangeInstitution} className="text-xs text-primary hover:underline font-medium">Change Institution</button>
                 )}
               </div>
             )}
 
             {error && (
-              <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start">
+              <div role="alert" className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-start">
                 <Shield className="w-4 h-4 mr-2 mt-0.5 shrink-0 text-red-500" />
                 <span>{error}</span>
-              </div>
-            )}
-
-            {roleMismatchNotice && step >= 4 && (
-              <div className="mb-5 p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs flex items-start">
-                <Shield className="w-4 h-4 mr-2 mt-0.5 shrink-0 text-blue-600" />
-                <span>{roleMismatchNotice}</span>
               </div>
             )}
 
@@ -272,62 +215,14 @@ export default function Login() {
                     <div className="relative">
                       <input id="login-password" type={showPassword ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError(''); }}
                         className="input-light pr-12" placeholder="Enter secure password" />
-                      <button type="button" onClick={() => setShowPassword(!showPassword)}
+                      <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(!showPassword)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary">
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
                   </div>
-                  <Button type="submit" disabled={loading} isLoading={loading} className="w-full" size="lg">Verify Credentials</Button>
+                  <Button type="submit" disabled={loading} isLoading={loading} className="w-full" size="lg">Sign In</Button>
                 </form>
-              </div>
-            )}
-
-            {/* STEP 4: Wallet */}
-            {step === 4 && (
-              <div>
-                <h2 className="text-[26px] font-bold text-text-primary mb-2">Account Wallet</h2>
-                <p className="text-text-secondary text-[15px] mb-7">Confirm the wallet address registered to your authenticated account.</p>
-                <div className="p-6 border border-border-light rounded-2xl bg-[#F7F8FA] text-center mb-6">
-                  <Wallet className="w-10 h-10 text-primary mx-auto mb-4" />
-                  <div>
-                    <div className="inline-flex items-center px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-mono mb-3 break-all">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 mr-2 shrink-0"></span>
-                      {verifiedUser?.walletAddress ? `Registered: ${verifiedUser.walletAddress}` : 'No wallet configured on account'}
-                    </div>
-                    <p className="text-sm text-text-secondary">Account Role: {verifiedUser?.role}</p>
-                  </div>
-                </div>
-                <Button onClick={handleWalletNext} disabled={!verifiedUser} className="w-full" size="lg">Continue Verification</Button>
-              </div>
-            )}
-
-            {/* STEP 5: Biometric */}
-            {step === 5 && (
-              <div className="text-center">
-                <h2 className="text-[26px] font-bold text-text-primary mb-2">Final Authorization</h2>
-                <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-xl mb-7 text-left">
-                  <p className="text-xs text-amber-800"><strong>Notice:</strong> Biometric verification is simulated for prototype demonstration and does not represent real biometric authentication. No biometric data is accessed, generated, or stored.</p>
-                </div>
-                <div className="flex justify-center space-x-3 mb-7">
-                  <button type="button" aria-label="Use fingerprint biometric" onClick={() => changeBiometricType('fingerprint')}
-                    className={`p-4 rounded-[14px] border-2 transition-all ${biometricType === 'fingerprint' ? 'border-primary bg-primary/8' : 'border-border-light bg-white'}`}>
-                    <Fingerprint className={`w-7 h-7 ${biometricType === 'fingerprint' ? 'text-primary' : 'text-text-muted'}`} />
-                  </button>
-                  <button type="button" aria-label="Use iris biometric" onClick={() => changeBiometricType('iris')}
-                    className={`p-4 rounded-[14px] border-2 transition-all ${biometricType === 'iris' ? 'border-primary bg-primary/8' : 'border-border-light bg-white'}`}>
-                    <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${biometricType === 'iris' ? 'border-primary' : 'border-text-muted'}`}>
-                      <div className={`w-2.5 h-2.5 rounded-full ${biometricType === 'iris' ? 'bg-primary' : 'bg-text-muted'}`}></div>
-                    </div>
-                  </button>
-                </div>
-                <div className="mb-8">
-                  <Fingerprint className={`w-20 h-20 mx-auto ${loading && !error ? 'text-primary animate-pulse' : 'text-gray-300'}`} />
-                </div>
-                <div className="space-y-3">
-                  <Button onClick={() => handleBiometric(false)} disabled={loading} isLoading={loading} className="w-full" size="lg">Start Demo Verification</Button>
-                  {!loading && <Button onClick={() => handleBiometric(true)} variant="secondary" className="w-full" size="md">Simulate Failure State</Button>}
-                </div>
               </div>
             )}
           </div>

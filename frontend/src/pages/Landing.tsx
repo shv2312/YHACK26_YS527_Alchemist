@@ -49,7 +49,7 @@ export default function Landing() {
             <span>Hackathon Prototype v1.0</span>
           </div>
 
-          <h1 className="text-[56px] md:text-7xl font-extrabold text-white tracking-tight leading-[1.05] mb-6">
+          <h1 className="text-4xl sm:text-5xl md:text-7xl font-extrabold text-white tracking-tight leading-[1.05] mb-6">
             Secure ownership.<br />
             <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#3B82F6] to-[#7C3AED]">Controlled access.</span><br />
             Verifiable trust.
@@ -72,7 +72,7 @@ export default function Landing() {
         </div>
 
         {/* Architecture Flow Cards */}
-        <div className="relative z-10 mt-24 w-full max-w-[900px] mx-auto grid grid-cols-2 sm:grid-cols-5 gap-4">
+        <div className="relative z-10 mt-24 w-full max-w-[900px] mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {[
             { icon: Landmark, title: 'Institution', desc: 'Verified identity' },
             { icon: Shield, title: 'TrueVault', desc: 'Encrypted layer' },
